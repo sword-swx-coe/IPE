@@ -441,8 +441,15 @@ CONTAINS
       ! -- reset domain to halo slice
       mcount(3)   = grid % mp_halo
 
+      ! The seam ranks are the ones that OWN mp = 1 and mp = NMP. The test
+      ! used to be on the halo-extended range (mp_beg == 1, mp_end == NMP),
+      ! which is also true for the next rank inwards when a rank owns a
+      ! single mp column (n_ranks = NMP): that rank then read the wrap-around
+      ! column into an index outside its arrays and corrupted the B and q
+      ! halos (NaN at the first transport step with 80 ranks, 2026-11-29).
+
       ! -- left boundary
-      if (mp_beg == 1) then
+      if (grid % mp_low == 1) then
         ! -- reset domain
         mstart(3) = grid % NMP - grid % mp_halo + 1
         call io % domain(fdims, mstart, mcount)
@@ -459,7 +466,7 @@ CONTAINS
         if (io % err % check(msg="Unable to read dataset", file=__FILE__,line=__LINE__)) return
 
       ! -- right boundary
-      else if (mp_end == grid % NMP) then
+      else if (grid % mp_high == grid % NMP) then
         ! -- reset domain
         mstart(3) = 1
         call io % domain(fdims, mstart, mcount)
@@ -634,7 +641,7 @@ CONTAINS
 
     ! -- the following datasets are available on all processses, so can be written just by one process
     ! -- to increase performance, pause output from all other processes
-    call io % pause(mp_beg /= 1)
+    call io % pause(grid % mp_low /= 1)
 
     ! -- apex 2d variables
     ! -- reset domain
