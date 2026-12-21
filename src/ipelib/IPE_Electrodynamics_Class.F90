@@ -13,11 +13,12 @@ MODULE IPE_Electrodynamics_Class
   USE efield_ipe
   USE dynamo_module
   USE ipe_error_module
+  USE params_module, ONLY: kmlat, kmlonp1
 
   use ModMile
-  
+
   IMPLICIT NONE
-  
+
   TYPE IPE_Electrodynamics
      INTEGER    :: nFluxTube, NLP, NMP
      INTEGER    :: mp_low, mp_high, mp_halo
@@ -42,14 +43,15 @@ MODULE IPE_Electrodynamics_Class
      ! Weights for interpolating from magnetic longitude to ipe longitude
      INTEGER, ALLOCATABLE, PRIVATE    :: lat_interp_index(:,:)
      ! Weights for interpolating from magnetic longitude to ipe longitude
-     INTEGER, ALLOCATABLE, PRIVATE    :: lon_interp_index(:,:) 
+     INTEGER, ALLOCATABLE, PRIVATE    :: lon_interp_index(:,:)
 
-     ! Inputs for the potential solver (on the dynamo grid)
-     REAL(prec), ALLOCATABLE :: hall_conductivity(:,:)
-     REAL(prec), ALLOCATABLE :: pedersen_conductivity(:,:)
-     REAL(prec), ALLOCATABLE :: b_parallel_conductivity(:,:)
-     ! Components are apex directions
-     REAL(prec), ALLOCATABLE :: neutral_apex_velocity(:,:,:) 
+    ! Inputs for the potential solver (on the dynamo grid)
+    REAL(prec), ALLOCATABLE :: hall_conductivity(:,:)
+    REAL(prec), ALLOCATABLE :: pedersen_conductivity(:,:)
+    REAL(prec), ALLOCATABLE :: b_parallel_conductivity(:,:)
+    REAL(prec), ALLOCATABLE :: neutral_apex_velocity(:,:,:) ! Components are apex directions
+    LOGICAL, PRIVATE :: use_rim_potential = .FALSE.
+    REAL(prec), PRIVATE :: rim_potential(kmlonp1,kmlat)
 
      ! Geographic interpolated attributes
      REAL(prec), ALLOCATABLE :: geo_electric_potential(:,:)
@@ -62,17 +64,19 @@ MODULE IPE_Electrodynamics_Class
      ! Attributes on geomagnetic grid
      REAL(prec), POINTER :: geomag_hall_conductivity(:,:)
      REAL(prec), POINTER :: geomag_pedersen_conductivity(:,:)
-     
+
    CONTAINS
 
-     PROCEDURE :: Build => Build_IPE_Electrodynamics
-     PROCEDURE :: Trash => Trash_IPE_Electrodynamics
-     PROCEDURE :: Update => Update_IPE_Electrodynamics
-     PROCEDURE, PRIVATE :: Empirical_E_Field_Wrapper
-     PROCEDURE, PRIVATE :: Dynamo_Wrapper
-     PROCEDURE, PRIVATE :: Regrid_Potential
-     PROCEDURE, PRIVATE :: Calculate_Potential_Gradient
-     PROCEDURE, PRIVATE :: Calculate_ExB_Velocity
+      PROCEDURE :: Build => Build_IPE_Electrodynamics
+      PROCEDURE :: Trash => Trash_IPE_Electrodynamics
+      PROCEDURE :: Update => Update_IPE_Electrodynamics
+      PROCEDURE, PUBLIC :: Set_RIM_Potential => Set_RIM_Potential_IPE_Electrodynamics
+      PROCEDURE, PUBLIC :: Disable_RIM_Potential => Disable_RIM_Potential_IPE_Electrodynamics
+      PROCEDURE, PRIVATE :: Empirical_E_Field_Wrapper
+      PROCEDURE, PRIVATE :: Dynamo_Wrapper
+      PROCEDURE, PRIVATE :: Regrid_Potential
+      PROCEDURE, PRIVATE :: Calculate_Potential_Gradient
+      PROCEDURE, PRIVATE :: Calculate_ExB_Velocity
 
   END TYPE IPE_Electrodynamics
 
@@ -82,9 +86,35 @@ MODULE IPE_Electrodynamics_Class
 
 CONTAINS
 
+
+  SUBROUTINE Set_RIM_Potential_IPE_Electrodynamics( eldyn, epot, rc )
+    IMPLICIT NONE
+    CLASS(IPE_Electrodynamics), INTENT(inout) :: eldyn
+    REAL(prec),                 INTENT(in)    :: epot(:,:)
+    INTEGER, OPTIONAL,          INTENT(out)   :: rc
+    IF (PRESENT(rc)) rc = IPE_SUCCESS
+
+    IF (SIZE(epot,1) /= kmlonp1 .OR. SIZE(epot,2) /= kmlat) THEN
+      IF (PRESENT(rc)) rc = IPE_FAILURE
+      RETURN
+    END IF
+
+    eldyn % rim_potential = epot
+    eldyn % use_rim_potential = .TRUE.
+  END SUBROUTINE Set_RIM_Potential_IPE_Electrodynamics
+
+
+  SUBROUTINE Disable_RIM_Potential_IPE_Electrodynamics( eldyn )
+    IMPLICIT NONE
+    CLASS(IPE_Electrodynamics), INTENT(inout) :: eldyn
+
+    eldyn % use_rim_potential = .FALSE.
+  END SUBROUTINE Disable_RIM_Potential_IPE_Electrodynamics
+
+
   SUBROUTINE Build_IPE_Electrodynamics( &
        eldyn, nFluxTube, NLP, NMP, dynamo, mp_low, mp_high, halo, parameters, rc )
-    
+
     IMPLICIT NONE
 
     CLASS( IPE_Electrodynamics ), INTENT(out) :: eldyn
@@ -99,9 +129,10 @@ CONTAINS
     ! Local
     INTEGER :: j, localrc, stat, iFile
     REAL(prec) :: theta130_rad
-    
+
     IF ( PRESENT( rc ) ) rc = IPE_SUCCESS
 
+    eldyn % use_rim_potential = .FALSE.
     eldyn % nFluxTube = nFluxTube
     eldyn % NLP = NLP
     eldyn % NMP = NMP
@@ -185,7 +216,7 @@ CONTAINS
     ! ------------------------------------------------------------------
 
 #ifdef HAVE_MILE
-    
+
     if (useMile) then
 
        allocate(IEModel_, stat = stat)
@@ -225,7 +256,7 @@ CONTAINS
 
        ! Initialize the IE library after setting it up:
        call IEModel_%init()
-    
+
        ! Initialize the grid:
        ! Include ghost cells in MLT:
        call IEModel_%nMlts(mp_high - mp_low + 1 + 2*halo)
@@ -256,7 +287,7 @@ CONTAINS
     endif
 
 #endif
-    
+
   END SUBROUTINE Build_IPE_Electrodynamics
 
   ! ------------------------------------------------------------------------
@@ -271,6 +302,7 @@ CONTAINS
 
     IF (PRESENT(rc)) rc = IPE_SUCCESS
 
+    eldyn % use_rim_potential = .FALSE.
     DEALLOCATE( &
          eldyn % electric_potential, &
          eldyn % electric_potential2, &
@@ -303,7 +335,7 @@ CONTAINS
 
   ! ------------------------------------------------------------------------
   ! ------------------------------------------------------------------------
-  
+
   SUBROUTINE Update_IPE_Electrodynamics( &
        eldyn, parameters, grid, forcing, time_tracker, plasma, &
        mpi_layer, rc )
@@ -323,7 +355,7 @@ CONTAINS
 
     real :: sangle, bt, by, bz, swvel, swn
     real :: au, al, ae, hpi, bx, den, temp
-    
+
 #ifdef HAVE_MPI
     INTEGER :: mpiError
 #endif
@@ -379,7 +411,7 @@ CONTAINS
           if (parameters % mile_verbose >= 0) &
                write(*,*) 'No IMF file for MILE!!!'
        endif
-      
+
        call IEModel_ % imfBz(bz)
        call IEModel_ % imfBy(by)
        call IEModel_ % swV(swvel)
@@ -390,7 +422,7 @@ CONTAINS
     IF (mpi_layer % rank_id == 0) THEN
        write(*,*) " --> IMF By, Bz, SWN ", by, bz, swn
     endif
-        
+
     IF( dynamo_efield ) THEN
 
       IF( mpi_layer % rank_id == 0 )THEN
@@ -711,7 +743,7 @@ CONTAINS
         line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
       mlat90_rad = dtr * colat
     ENDIF
-    
+
     ! Search for nearest grid points in the magnetic longitude/latitude grid
     DO mp = grid % mp_low - grid % mp_halo, grid % mp_high + grid % mp_halo
       lon = grid % magnetic_longitude(mp)
@@ -963,6 +995,7 @@ CONTAINS
     use module_init_cons!,only:init_cons
     use module_init_heelis!,only:init_heelis
     use module_highlat!,only: highlat
+    use module_colath, only: colath
     use module_sub_dynamo!,only: dynamo
     use params_module
     use cons_module
@@ -982,7 +1015,7 @@ CONTAINS
     INTEGER,                      INTENT(in)    :: exb_hemispheric ! 0 = NH footpoint only; 1 = NH and SH footpoints
     INTEGER, OPTIONAL,            INTENT(out)   :: rc
 
-    INTEGER, PARAMETER :: dyn_midpoint=48 
+    INTEGER, PARAMETER :: dyn_midpoint=48
     REAL(prec) :: ed_IPE(2,grid % NLP,grid % NMP,2) !1:N/SH....4:ed1/2
     REAL(prec) :: eldyn_conductivities(6,2,dyn_midpoint,grid % NMP) !1:N/SH....4:ed1/2
     REAL(prec) :: ed_conductivities(6,kmlon+1,kmlat)
@@ -1061,7 +1094,7 @@ CONTAINS
          ENDDO
        ENDDO
     ENDDO
-    
+
     DO j=1,6
       DO lp_dyn=2,46 !from SH toward eq
         DO ihem=1,2
@@ -1139,11 +1172,11 @@ CONTAINS
         mlon0: do i=1,kmlonp1 !=kmlon+1
           write(unit=4026,FMT='(4E12.4)') &
             (xlonm(i)*180./pi_dyn)      &
-           ,(xlatm(j)*180./pi_dyn) &     
+           ,(xlatm(j)*180./pi_dyn) &
            ,zigm2(i,j) &
            ,( sqrt(zigm11(i,j)*zigm22(i,j)) )
         enddo mlon0
-      enddo mlat0     
+      enddo mlat0
       print*,'*****(26)end output conductance'
       !print *,'*********************************'
     END IF !( mpi_layer % rank_id == 0 )THEN
@@ -1172,15 +1205,24 @@ CONTAINS
 ! Can we push the dynamo grid to match the IPE grid (NMP,2*NLP)?
 ! ************************ !
 
-    ! This gets the high latitude potential pattern:
-    !   potential_model is which model to use:
-    !     1 = Heelis
-    !     2 = Weimer
-    !     10 = MILE
-    !  potential is stored in variable - phihm
-    call highlat( offset1_deg,offset2_deg, potential_model, rc=localrc )
-    if (ipe_error_check(localrc,msg="call to highlat failed", &
-      line=__LINE__, file=__FILE__, rc=rc)) return
+    IF (eldyn % use_rim_potential) THEN
+      ! RIM potential is already on the high-latitude magnetic grid in volts,
+      ! so bypass the empirical highlat model.  The legacy initialization and
+      ! colatitude setup are still required before the dynamo calculation.
+      phihm(1:kmlon,:) = REAL(eldyn % rim_potential(1:kmlon,:))
+      phihm(kmlonp1,:) = phihm(1,:)
+      ! Convert to kV
+      ctpoten = (MAXVAL(phihm(1:kmlon,:)) - MINVAL(phihm(1:kmlon,:)))/1000.0
+      IF( mpi_layer % rank_id == 0 )THEN
+          write(*,*) '***** Rim potential: ', ctpoten, ' kV *****'
+      END IF
+      CALL init_heelis
+      CALL colath(REAL(offset1_deg),REAL(offset2_deg))
+    ELSE
+      call highlat( offset1_deg,offset2_deg, potential_model, rc=localrc )
+      if (ipe_error_check(localrc,msg="call to highlat failed", &
+        line=__LINE__, file=__FILE__, rc=rc)) return
+    END IF
 
     ! This calculates the dynamo, and then blends it into the high latitude
     ! solution.
@@ -1216,7 +1258,7 @@ CONTAINS
     pot_map(42:81,:)=phim(1:40,:)
     pot_map(1,:)=phim(40,:)
     pot_map(82,:)=phim(41,:)
-    
+
     if (mpi_layer % rank_id == 0) then
        write(*,*) ' --> CPCP ipe_ele..._class (kV) : ', &
             (maxval(pot_map) - minval(pot_map))/1000.0
@@ -1286,8 +1328,8 @@ CONTAINS
 !
 !-----------------------------------------------------------------------
 !  It has been changed to return the dipole tilt from this function
-!  call.      
-!         
+!  call.
+!
 !      THIS SUBROUTINE DERIVES THE ROTATION MATRICES AM(I,J,K) FOR 11
 !      TRANSFORMATIONS, IDENTIFIED BY K.
 !          K=1 TRANSFORMS GSE to GEO
@@ -1298,9 +1340,9 @@ CONTAINS
 !          K=6     "      GSM to MAG
 !          K=7     "      GSE to GEI
 !          K=8     "      GEI to GEO
-!          K=9     "      GSM to SM 
-!          K=10    "      GEO to SM 
-!          K=11    "      MAG to SM 
+!          K=9     "      GSM to SM
+!          K=10    "      GEO to SM
+!          K=11    "      MAG to SM
 !
 !
 !      The formal names of the coordinate systems are:
@@ -1309,9 +1351,9 @@ CONTAINS
 !       MAG - Geomagnetic
 !       GSM - Geocentric Solar Magnetospheric
 !       SM  - Solar Magnetic
-!       
+!
 !      THE ARRAY CX(I) ENCODES VARIOUS ANGLES, STORED IN DEGREES
-!      ST(I) AND CT(I) ARE SINES & COSINES.       
+!      ST(I) AND CT(I) ARE SINES & COSINES.
 !-------------------------------------------------------------------------
 
        implicit none
@@ -1388,7 +1430,7 @@ CONTAINS
         CX(4) = TH0
         CX(5) = PH0
 ! Derived later:
-!       CX(6) = Dipole tilt angle  
+!       CX(6) = Dipole tilt angle
 !       CX(7) = Angle between sun and magnetic pole
 !       CX(8) = Subsolar point latitude
 !       CX(9) = Subsolar point longitude
@@ -1397,7 +1439,7 @@ CONTAINS
           ST(I) = SIN(CX(I)*pi/180.)
           CT(I) = COS(CX(I)*pi/180.)
         ENDDO
-!         
+!
       AM(1,1,GSEGEI) = CT(3)
       AM(1,2,GSEGEI) = -ST(3)
       AM(1,3,GSEGEI) = 0.
@@ -1407,7 +1449,7 @@ CONTAINS
       AM(3,1,GSEGEI) = ST(3)*ST(2)
       AM(3,2,GSEGEI) = CT(3)*ST(2)
       AM(3,3,GSEGEI) = CT(2)
-!         
+!
       AM(1,1,GEIGEO) = CT(1)
       AM(1,2,GEIGEO) = ST(1)
       AM(1,3,GEIGEO) = 0.
@@ -1417,14 +1459,14 @@ CONTAINS
       AM(3,1,GEIGEO) = 0.
       AM(3,2,GEIGEO) = 0.
       AM(3,3,GEIGEO) = 1.
-!         
+!
       DO I=1,3
       DO J=1,3
         AM(I,J,GSEGEO) = AM(I,1,GEIGEO)*AM(1,J,GSEGEI) +   &
       AM(I,2,GEIGEO)*AM(2,J,GSEGEI) +AM(I,3,GEIGEO)*AM(3,J,GSEGEI)
       ENDDO
       ENDDO
-!         
+!
       AM(1,1,GEOMAG) = CT(4)*CT(5)
       AM(1,2,GEOMAG) = CT(4)*ST(5)
       AM(1,3,GEOMAG) =-ST(4)
@@ -1434,19 +1476,19 @@ CONTAINS
       AM(3,1,GEOMAG) = ST(4)*CT(5)
       AM(3,2,GEOMAG) = ST(4)*ST(5)
       AM(3,3,GEOMAG) = CT(4)
-!         
+!
       DO I=1,3
       DO J=1,3
        AM(I,J,GSEMAG) = AM(I,1,GEOMAG)*AM(1,J,GSEGEO) +   &
       AM(I,2,GEOMAG)*AM(2,J,GSEGEO) +AM(I,3,GEOMAG)*AM(3,J,GSEGEO)
       ENDDO
       ENDDO
-!         
+!
       B32 = AM(3,2,GSEMAG)
       B33 = AM(3,3,GSEMAG)
       B3  = SQRT(B32*B32+B33*B33)
       IF (B33.LE.0.) B3 = -B3
-!         
+!
       AM(2,2,GSEGSM) = B33/B3
       AM(3,3,GSEGSM) = AM(2,2,GSEGSM)
       AM(3,2,GSEGSM) = B32/B3
@@ -1456,7 +1498,7 @@ CONTAINS
       AM(1,3,GSEGSM) = 0.
       AM(2,1,GSEGSM) = 0.
       AM(3,1,GSEGSM) = 0.
-!         
+!
       DO I=1,3
       DO J=1,3
         AM(I,J,GEOGSM) = AM(I,1,GSEGSM)*AM(J,1,GSEGEO) +    &
@@ -1464,7 +1506,7 @@ CONTAINS
       AM(I,3,GSEGSM)*AM(J,3,GSEGEO)
       ENDDO
       ENDDO
-!         
+!
       DO I=1,3
       DO J=1,3
         AM(I,J,GSMMAG) = AM(I,1,GEOMAG)*AM(J,1,GEOGSM) +    &
@@ -1556,7 +1598,7 @@ CONTAINS
         ENDIF
 !        RETURN
         END SUBROUTINE ADJUST
-                              
+
 
 
 !-----------------------------------------------------------------------

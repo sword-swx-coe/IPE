@@ -9,9 +9,11 @@ MODULE IPE_Plasma_Class
   USE IPE_MPI_Layer_Class
   USE IPE_Common_Routines
   USE ipe_error_module
+  USE params_module, ONLY: kmlat, kmlon, kmlonp1
+  USE cons_module, ONLY: xlatm_deg
 
   use ModMile
-  
+
   IMPLICIT NONE
 
   TYPE IPE_Plasma
@@ -19,7 +21,7 @@ MODULE IPE_Plasma_Class
      INTEGER :: mp_low, mp_high, mp_halo
 
      REAL(prec) :: HPn, HPs, CPCP
-   
+
     REAL(prec), POINTER     :: ion_densities(:,:,:,:)
     REAL(prec), ALLOCATABLE :: ion_velocities(:,:,:,:)
     REAL(prec), POINTER     :: ion_temperature(:,:,:)
@@ -40,6 +42,10 @@ MODULE IPE_Plasma_Class
     REAL(prec), ALLOCATABLE :: ionization_rates(:,:,:,:)
     REAL(prec), ALLOCATABLE :: conductivities(:,:,:,:)
 
+    LOGICAL :: use_rim_aurora = .FALSE.
+    REAL(prec) :: rim_aver(kmlonp1,kmlat)
+    REAL(prec) :: rim_diff(kmlonp1,kmlat)
+
     REAL(prec), ALLOCATABLE :: aurora_eflux2d(:,:)
     REAL(prec), ALLOCATABLE :: aurora_avee2d(:,:)
     ! Southern-hemisphere foot-point values (diagnostic output only)
@@ -53,6 +59,8 @@ MODULE IPE_Plasma_Class
 
       PROCEDURE :: Update => Update_IPE_Plasma
       PROCEDURE :: Update_Halos => Update_Halos_IPE_Plasma
+      PROCEDURE :: Set_RIM_Aurora => Set_RIM_Aurora_IPE_Plasma
+      PROCEDURE :: Disable_RIM_Aurora => Disable_RIM_Aurora_IPE_Plasma
 
       ! PRIVATE Routines
       PROCEDURE, PRIVATE :: Clean_Data
@@ -73,15 +81,15 @@ MODULE IPE_Plasma_Class
   REAL(prec), PARAMETER, PRIVATE :: qeoNao10 = 9.6489E7_prec ! qe/m_e*1000 [C/g]
   REAL(prec), PARAMETER, PRIVATE :: qeomeo10 = 1.7588028E11_prec ! qe/m_e*1000 [C/g]
   ! inverted rmass(es):
-  REAL(prec), PARAMETER, PRIVATE :: rmassinv_nop = 1.0_prec / NO_mass 
-  REAL(prec), PARAMETER, PRIVATE :: rmassinv_o1  = 1.0_prec / O_mass  
+  REAL(prec), PARAMETER, PRIVATE :: rmassinv_nop = 1.0_prec / NO_mass
+  REAL(prec), PARAMETER, PRIVATE :: rmassinv_o1  = 1.0_prec / O_mass
   REAL(prec), PARAMETER, PRIVATE :: rmassinv_o2  = 1.0_prec / O2_mass
 
   integer :: nMlts, nLats
   real, allocatable :: lats2d(:,:), mlts2d(:,:), area2d(:,:)
   real, allocatable :: eflux2d(:,:), avee2d(:,:)
   logical :: doCalculateArea = .true.
-  
+
   ! ::::::::::::::::: Cross_Flux_Tube_Transport  PARAMETERs ::::::::::::::::: !
   !
   ! transport_min_altitude - Perpendicular transport only occurs
@@ -136,6 +144,27 @@ MODULE IPE_Plasma_Class
 #endif
 
 CONTAINS
+
+  SUBROUTINE Set_RIM_Aurora_IPE_Plasma( plasma, aver, diff, rc )
+    CLASS(IPE_Plasma), INTENT(inout) :: plasma
+    REAL(prec), INTENT(in) :: aver(:,:), diff(:,:)
+    INTEGER, OPTIONAL, INTENT(out) :: rc
+    IF (PRESENT(rc)) rc = IPE_SUCCESS
+    IF (ANY(SHAPE(aver) /= [kmlonp1,kmlat]) .OR. &
+        ANY(SHAPE(diff) /= [kmlonp1,kmlat])) THEN
+      IF (PRESENT(rc)) rc = IPE_FAILURE
+      RETURN
+    END IF
+
+    plasma % rim_aver = aver
+    plasma % rim_diff = diff
+    plasma % use_rim_aurora = .TRUE.
+  END SUBROUTINE Set_RIM_Aurora_IPE_Plasma
+
+  SUBROUTINE Disable_RIM_Aurora_IPE_Plasma( plasma )
+    CLASS(IPE_Plasma), INTENT(inout) :: plasma
+    plasma % use_rim_aurora = .FALSE.
+  END SUBROUTINE Disable_RIM_Aurora_IPE_Plasma
 
   SUBROUTINE Build_IPE_Plasma( plasma, nFluxTube, NLP, NMP, mp_low, mp_high, halo, rc )
 
@@ -197,7 +226,7 @@ CONTAINS
     IF ( ipe_alloc_check( stat, &
          msg="Failed to allocate plasma area2d array", &
          line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
-    
+
 #ifdef HAVE_MILE
 
     allocate( &
@@ -210,7 +239,7 @@ CONTAINS
          line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
 
 #endif
-    
+
     plasma % ion_densities           = safe_density_minimum
     plasma % ion_velocities          = 0.0_prec
     plasma % ion_temperature         = safe_temperature_minimum
@@ -219,6 +248,9 @@ CONTAINS
     plasma % electron_temperature    = safe_temperature_minimum
     plasma % ionization_rates        = 0.0_prec
     plasma % conductivities          = 0.0_prec
+    plasma % use_rim_aurora = .FALSE.
+    plasma % aurora_eflux2d = 0.0_prec
+    plasma % aurora_avee2d = 0.0_prec
 
 #ifdef HAVE_MPI
     ALLOCATE( ion_requestHandle(1:16))
@@ -255,6 +287,8 @@ CONTAINS
     IF ( ipe_dealloc_check( stat, msg="Unable to free up memory", &
       line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
 
+    plasma % use_rim_aurora = .FALSE.
+
     DEALLOCATE( plasma % aurora_eflux2d, &
                 plasma % aurora_avee2d, &
                 plasma % aurora_eflux2d_s, &
@@ -264,11 +298,16 @@ CONTAINS
       line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
 
 #ifdef HAVE_MILE
-    deallocate(mlts2d, lats2d, eflux2d, avee2d)
+    deallocate(mlts2d, lats2d, eflux2d, avee2d, stat=stat)
     IF ( ipe_dealloc_check( stat, msg="Unable to free MILE aurora memory", &
       line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
 #endif
-    
+
+    DEALLOCATE(area2d, stat=stat)
+    IF ( ipe_dealloc_check( stat, msg="Unable to free aurora area memory", &
+      line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
+    doCalculateArea = .TRUE.
+
 #ifdef HAVE_MPI
     DEALLOCATE( ion_requestHandle, stat=stat )
     IF ( ipe_dealloc_check( stat, msg="Unable to free up memory", &
@@ -276,7 +315,7 @@ CONTAINS
 #endif
 
   END SUBROUTINE Trash_IPE_Plasma
- 
+
 
   SUBROUTINE Update_IPE_Plasma( &
        plasma, grid, neutrals, forcing, time_tracker, &
@@ -380,11 +419,11 @@ CONTAINS
       ENDDO
 
 #ifdef HAVE_MILE
-      
-      if (useMile) then
+
+      if (useMile .and. .not. plasma % use_rim_aurora) then
          call mile_prepare_aurora_grid(grid, time_tracker)
          call ieModel_ % get_aurora(eflux2d, avee2d)
-         where (eflux2d < 0.01) eflux2d = 0.0 
+         where (eflux2d < 0.01) eflux2d = 0.0
 
          ! Save values for output:
          ! MILE assumes (lon,lat), while IPE uses (lat,lon), so need to rotate the arrays:
@@ -423,7 +462,7 @@ CONTAINS
          write(6,899) &
               time_tracker % year, &
               time_tracker % month, &
-              time_tracker % day, &       
+              time_tracker % day, &
               time_tracker % hour, &
               time_tracker % minute
 899      format('  --> Calling Plasma         ', &
@@ -449,7 +488,7 @@ CONTAINS
   ! ----------------------------------------------------------------
 
 #ifdef HAVE_MILE
-  
+
   subroutine mile_prepare_aurora_grid(grid, time_tracker)
 
     TYPE( IPE_Grid ), INTENT(in) :: grid
@@ -457,7 +496,7 @@ CONTAINS
 
     integer :: iS, iE, iLat, iMlt, mp, lp
     real :: dMlt, dLat, lon
-    
+
     if (iMileVerbose >= 0) then
        write(*,*) "-> MILE: Setting grid for aurora"
     endif
@@ -499,17 +538,17 @@ CONTAINS
        do iMlt = 1, nMlts
           do iLat = 1, nLats
              ! Longitudinal differences
-             iS = iMlt - 1 
-             iE = iMlt + 1 
+             iS = iMlt - 1
+             iE = iMlt + 1
              if (iS < 1) iS = 1
              if (iE > nMlts) iE = nMlts
              ! Convert from hours to degrees
              dMlt = &
                   abs(mlts2d(iE, iLat) - mlts2d(iS, iLat)) / &
                   (iE - iS) * 180.0/12.0
-             iS = iLat - 1 
-             iE = iLat + 1 
-             if (iS < 1) iS = 1 
+             iS = iLat - 1
+             iE = iLat + 1
+             if (iS < 1) iS = 1
              if (iE > nLats) iE = nLats
              dLat = abs(lats2d(iMlt, iE) - lats2d(iMlt, iS)) / (iE - iS)
              ! assume 120 km per degree
@@ -894,7 +933,7 @@ CONTAINS
 
 
   SUBROUTINE Test_Transport_Time_step( plasma, grid, v_ExB, time_step, mpi_layer, &
-                                       max_transport_convection_ratio, perp_transport_max_lp )          
+                                       max_transport_convection_ratio, perp_transport_max_lp )
 
     CLASS( IPE_Plasma ), INTENT(inout) :: plasma
     TYPE( IPE_Grid ), INTENT(in)       :: grid
@@ -944,7 +983,7 @@ CONTAINS
 
 
   SUBROUTINE Cross_Flux_Tube_Transport( plasma, grid, v_ExB, time_step, &
-                                        transport_highlat_lp,perp_transport_max_lp, mpi_layer, rc )  
+                                        transport_highlat_lp,perp_transport_max_lp, mpi_layer, rc )
 
     CLASS( IPE_Plasma ),   INTENT(inout) :: plasma
     TYPE( IPE_Grid ),      INTENT(in)    :: grid
@@ -1076,7 +1115,7 @@ CONTAINS
 
           IF( lp_min == 0 )THEN
 
-            if((lp.ge.3).and.(lp.le.grid % NLP - 2)) then ! Make sure lp is within bounds                   
+            if((lp.ge.3).and.(lp.le.grid % NLP - 2)) then ! Make sure lp is within bounds
 
             ! Check poleward
             IF( theta_t0 <= colat_90km(lp-1) .AND. theta_t0 >= colat_90km(lp-2) )THEN
@@ -1092,7 +1131,7 @@ CONTAINS
 
           IF( lp_min == 0 )THEN
 
-            if((lp.ge.4).and.(lp.le.grid % NLP - 3)) then ! Make sure lp is within bounds                   
+            if((lp.ge.4).and.(lp.le.grid % NLP - 3)) then ! Make sure lp is within bounds
 
             IF( theta_t0 <= colat_90km(lp-2) .AND. theta_t0 >= colat_90km(lp-3) )THEN
               lp_min = lp - 2
@@ -1107,7 +1146,7 @@ CONTAINS
 
           IF( lp_min == 0 )THEN
 
-            if((lp.ge.5).and.(lp.le.grid % NLP - 4)) then ! Make sure lp is within bounds                   
+            if((lp.ge.5).and.(lp.le.grid % NLP - 4)) then ! Make sure lp is within bounds
 
             IF( theta_t0 <= colat_90km(lp-3) .AND. theta_t0 >= colat_90km(lp-4) )THEN
               lp_min = lp - 3
@@ -1135,14 +1174,14 @@ CONTAINS
           ENDIF
 
 ! GHGM - check that lp_min is not greater than NLP
-          
+
 !         IF( lp_min.gt. grid % NLP )THEN
 !           write(6,*) 'GHGM LP_MIN is greater than NLP - out of bounds ', mp , lp
 !           lp_min = grid % NLP
 !         ENDIF
 
 ! GHGM - check that lp_min is not greater than NLP
-!         
+!
 !         IF( lp_min.lt. 2 )THEN
 !           write(6,*) 'GHGM LP_MIN is less than 2 - out of bounds ', mp , lp
 !           lp_min = 2
@@ -1159,13 +1198,13 @@ CONTAINS
             lp_t0(1) = lp_min-1
             lp_t0(2) = lp_min
           endif
-          
+
           IF( phi_t0 <= grid % magnetic_longitude(mp) .AND. phi_t0 >= grid % magnetic_longitude(mp-1) )THEN
             mp_min = mp
           ELSEIF( phi_t0 <= grid % magnetic_longitude(mp+1) .AND. phi_t0 >= grid % magnetic_longitude(mp) )THEN
             mp_min = mp+1
           ENDIF
-          
+
           mp_t0(1) = mp_min-1
           mp_t0(2) = mp_min
 
@@ -1370,19 +1409,23 @@ CONTAINS
     ! Local
     INTEGER, PARAMETER :: jmaxwell = 6
     INTEGER    :: i, lp, mp, m, j, iband, l
-    INTEGER    :: i1, i2, j1, j2, k, kk, n
+    INTEGER    :: i1, i2, j1, j2, k, kk, kNorth, kkNorth, kSouth, kkSouth, n
+    INTEGER    :: iLonRim
     INTEGER    :: tiros_activity_level
     REAL(prec) :: ratio(1:21)
-    REAL(prec) :: mlt, dfac
+    REAL(prec) :: mlt, dfac, dfacNorth, dfacSouth
     REAL(prec) :: ch, chi, diff, alpha
     REAL(prec) :: eflux, essa, dl_lower,dl_upper,qiont_lower,qiont_upper
     REAL(prec) :: ri, rj, th, THMagd, GW
+    REAL(prec) :: latNorth, latSouth, efluxNorth, efluxSouth
+    REAL(prec) :: chNorth, chSouth
+    REAL(prec) :: rimLat(kmlat)
     REAL(prec) :: pres(plasma % nFluxTube)
     REAL(prec) :: den(plasma % nFluxTube), grav(plasma % nFluxTube)
     REAL(prec) :: ntot(plasma % nFluxTube), meanmass(plasma % nFluxTube)
     REAL(prec) :: rno, rang, pr, ratioz, rlamz, q
     REAL(prec) :: TE11(21),TE15(21)
-    REAL(prec) :: ratio_ch,en_maxwell(jmaxwell),dl(jmaxwell)
+    REAL(prec) :: ratio_ch, ratioNorth, ratioSouth, en_maxwell(jmaxwell),dl(jmaxwell)
     REAL(prec) :: qion_maxwell(plasma % nFluxTube)
     REAL(prec) :: en(1:15), width(1:15), RLAM(1:21), ionchr(1:21)
 
@@ -1415,6 +1458,7 @@ CONTAINS
          2.979_prec, 3.610_prec, 4.250_prec, 4.780_prec, 6.130_prec, &
          7.392_prec, 8.653_prec, 9.914_prec, 12.436_prec, 14.957_prec, &
          17.479_prec /)
+    rimLat = REAL(xlatm_deg, prec)
 
     tiros_activity_level = &
          forcing % nhemi_power_index( forcing % current_index )
@@ -1425,7 +1469,7 @@ CONTAINS
     ENDDO
 
     DO iband=1,21
-         
+
        te15(iband)=0.0_prec
        te11(iband)=0.0_prec
 
@@ -1483,7 +1527,7 @@ CONTAINS
 
     plasma % HPn = 0.0
     plasma % HPs = 0.0
-    
+
     DO mp = plasma % mp_low, plasma % mp_high
        ! We include the halo, so make sure to offset by that!
        iMlt = mp - plasma % mp_low + 1 + grid % mp_halo
@@ -1550,7 +1594,7 @@ CONTAINS
                  (forcing % emaps(j2,i1,l) > 0.0) .and. &
                  (forcing % emaps(j1,i2,l) > 0.0) .and. &
                  (forcing % emaps(j1,i1,l) > 0.0)) then
-                 
+
                eflux = rj*ri*forcing % emaps(j2,i2,l) + &
                     (1.0_prec-rj)*ri*forcing % emaps(j1,i2,l) + &
                     rj*(1.0_prec-ri)*forcing % emaps(j2,i1,l) + &
@@ -1581,12 +1625,10 @@ CONTAINS
                   ! Just take a guess at what the eflux should be:
                   eflux = 0.1
                endif
-               
+
             endif
             eflux = 10.0_prec**(eflux)/1000.0_prec
 
-            plasma % HPn = plasma % HPn + eflux * area2d(iMlt, iLatN)
-            plasma % HPs = plasma % HPs + eflux * area2d(iMlt, iLatS)
 
             if ((forcing % cmaps(j2,i2,l) > 0.0) .and. &
                  (forcing % cmaps(j2,i1,l) > 0.0) .and. &
@@ -1626,8 +1668,8 @@ CONTAINS
             !write(*,*) 'Getting aurora for (lat/mlt): ', thmagd, mlt, eflux, ch
             !write(*,*) 'ch : ', &
             !     forcing % emaps(j2,i2,l), &
-            !     forcing % emaps(j2,i1,l), &                 
-            !     forcing % emaps(j1,i2,l), &                 
+            !     forcing % emaps(j2,i1,l), &
+            !     forcing % emaps(j1,i2,l), &
             !     forcing % emaps(j1,i1,l)
 
             IF ( ch < 0.378_prec ) THEN
@@ -1635,7 +1677,7 @@ CONTAINS
             ENDIF
 
 #ifdef HAVE_MILE
-            if (useMile) then
+            if (useMile .and. .not. plasma % use_rim_aurora) then
                ! Just overwrite these for now.  Need south values too.
                eflux = eflux2d(iMlt, lp)
                ch = avee2d(iMlt, lp) / 2
@@ -1648,21 +1690,97 @@ CONTAINS
 
             endif
 #endif
-            
-            DO kk = 2 , 21
-              IF ( ch <= ionchr(kk) ) THEN
-                k = kk - 1
-                EXIT
-              ENDIF
-            ENDDO
+            plasma % aurora_eflux2d(lp, mp) = eflux
+            plasma % aurora_avee2d(lp, mp) = ch * 2
 
-            kk = k+1
-            chi = ch - ionchr(k)
-            diff = ionchr(kk) - ionchr(k)
-            ratio_ch = chi/diff
+            IF (plasma % use_rim_aurora) THEN
+              ! Flux-tube index mp starts at 0 degrees, while the imported RIM
+              ! array uses IPE's legacy dynamo grid starting at -180 degrees.
+              ! Shift by 180 degrees (half the grid) and wrap periodically.
+              iLonRim = MODULO(mp + kmlon/2 - 1, kmlon) + 1
+              latNorth = 90.0_prec - rtd*grid % magnetic_colatitude(1,lp)
+              latSouth = 90.0_prec - rtd*grid % magnetic_colatitude(grid % flux_tube_max(lp),lp)
+              CALL Map_RIM_Aurora_To_Flux_Tube(plasma % rim_aver, plasma % rim_diff, rimLat, &
+                   iLonRim, latNorth, latSouth, efluxNorth, efluxSouth, chNorth, chSouth)
+              dfacNorth = 1.0_prec
+              dfacSouth = 1.0_prec
+              plasma % aurora_eflux2d(lp, mp) = efluxNorth
+              plasma % aurora_avee2d(lp, mp) = 2.0_prec * chNorth
+
+              ! Use the original TIROS spectrum lookup for each RIM footpoint.
+              ! ionchr contains the 21 characteristic energies for which IPE
+              ! has tabulated spectra.  Start with the northern RIM energy.
+              ch = chNorth
+              ! Keep the energy inside the first interpolation interval.  The
+              ! 0.379 value is the lower table limit (0.378 keV) plus 0.001.
+              IF ( ch < 0.378_prec ) THEN
+                ch = 0.379_prec
+              ENDIF
+
+              ! Find the two tabulated energies that bracket ch: k is the
+              ! lower-energy spectrum and kk is the upper-energy spectrum.
+              DO kk = 2 , 21
+                IF ( ch <= ionchr(kk) ) THEN
+                  k = kk - 1
+                  EXIT
+                ENDIF
+              ENDDO
+
+              kk = k+1
+              chi = ch - ionchr(k)
+              diff = ionchr(kk) - ionchr(k)
+              ! Save the northern bounds and fractional distance between them;
+              ! these select and interpolate the two northern spectra later.
+              chNorth = ch
+              kNorth = k
+              kkNorth = kk
+              ratioNorth = chi/diff
+
+              ! Repeat the same lookup independently for the southern RIM
+              ! energy because conjugate footpoints need not have equal input.
+              ch = chSouth
+              IF ( ch < 0.378_prec ) THEN
+                ch = 0.379_prec
+              ENDIF
+
+              DO kk = 2 , 21
+                IF ( ch <= ionchr(kk) ) THEN
+                  k = kk - 1
+                  EXIT
+                ENDIF
+              ENDDO
+
+              kk = k+1
+              chi = ch - ionchr(k)
+              diff = ionchr(kk) - ionchr(k)
+              ! Retain the southern lookup while the scalar work variables are
+              ! reused by the original precipitation calculation below.
+              chSouth = ch
+              kSouth = k
+              kkSouth = kk
+              ratioSouth = chi/diff
+            ELSE
+              ! Preserve the original TIROS spectrum selection when RIM is not
+              ! providing auroral precipitation.
+              IF ( ch < 0.378_prec ) THEN
+                ch = 0.379_prec
+              ENDIF
+
+              DO kk = 2 , 21
+                IF ( ch <= ionchr(kk) ) THEN
+                  k = kk - 1
+                  EXIT
+                ENDIF
+              ENDDO
+
+              kk = k+1
+              chi = ch - ionchr(k)
+              diff = ionchr(kk) - ionchr(k)
+              ratio_ch = chi/diff
+            END IF
 
 #ifdef HAVE_MILE
-            if (useMile) then
+            if (useMile .and. .not. plasma % use_rim_aurora) then
                efluxS = eflux2d(iMlt, iLatS)
                chS = avee2d(iMlt, iLatS) / 2
                ! Calculate ratio and indices for south also:
@@ -1681,12 +1799,49 @@ CONTAINS
             endif
 #endif
 
+            ! Accumulate power from the selected precipitation source.
+            IF (plasma % use_rim_aurora) THEN
+              plasma % HPn = plasma % HPn + efluxNorth * area2d(iMlt, iLatN)
+              plasma % HPs = plasma % HPs + efluxSouth * area2d(iMlt, iLatS)
+            ELSE
+              plasma % HPn = plasma % HPn + eflux * area2d(iMlt, iLatN)
+#ifdef HAVE_MILE
+              IF (useMile) THEN
+                plasma % HPs = plasma % HPs + efluxS * area2d(iMlt, iLatS)
+              ELSE
+#endif
+                plasma % HPs = plasma % HPs + eflux * area2d(iMlt, iLatS)
+#ifdef HAVE_MILE
+              END IF
+#endif
+            END IF
+
             DO i = 1, grid % flux_tube_max(lp)
 
               IF ( grid % altitude(i,lp) <= 1.0e+06_prec )THEN
 
+                IF (plasma % use_rim_aurora) THEN
+                  ! Apply precipitation from the corresponding magnetic
+                  ! footpoint on each half of the flux tube.
+                  IF (i <= grid % flux_tube_midpoint(lp)) THEN
+                    eflux = efluxNorth
+                    ch = chNorth
+                    k = kNorth
+                    kk = kkNorth
+                    ratio_ch = ratioNorth
+                    dfac = dfacNorth
+                  ELSE
+                    eflux = efluxSouth
+                    ch = chSouth
+                    k = kSouth
+                    kk = kkSouth
+                    ratio_ch = ratioSouth
+                    dfac = dfacSouth
+                  END IF
+                END IF
+
 #ifdef HAVE_MILE
-                 if (useMile) then
+                 if (useMile .and. .not. plasma % use_rim_aurora) then
                     ! We can have north and south aurora, so overwrite if
                     ! we are in the southern hemisphere:
                     if (i > grid % flux_tube_max(lp) / 2) then
@@ -1822,7 +1977,7 @@ CONTAINS
        write(*,*) ' --> HP N/S : ', plasma % HPn, plasma % HPs
     endif
 #endif
-    
+
   END SUBROUTINE Auroral_Precipitation
 
 
@@ -2321,7 +2476,7 @@ CONTAINS
 
    DO mp = grid % mp_low , grid % mp_high
      DO lp = 1, grid % NLP
-        DO ihem = 1, 2 
+        DO ihem = 1, 2
            conductivities(1:6,ihem,lp,mp) = plasma % conductivities(1:6,ihem,lp,mp)
         ENDDO
      ENDDO

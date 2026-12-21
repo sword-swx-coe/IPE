@@ -33,7 +33,7 @@ module ipeCap
 
   implicit none
 
-  integer, parameter :: importFieldCount = 7
+  integer, parameter :: importFieldCount = 11
   character(len=22), dimension(importFieldCount, 2), parameter :: &
     importFieldNames = reshape ((/ &
         "temp_neutral          ", "3d                    ", &
@@ -42,7 +42,11 @@ module ipeCap
         "upward_wind_neutral   ", "3d                    ", &
         "O_Density             ", "3d                    ", &
         "O2_Density            ", "3d                    ", &
-        "N2_Density            ", "3d                    "  &
+        "N2_Density            ", "3d                    ", &
+        "jFac                  ", "2d                    ", &
+        "Epot                  ", "2d                    ", &
+        "Aver                  ", "2d                    ", &
+        "Diff                  ", "2d                    "  &
       /), shape(importFieldNames), order=(/2,1/))
   
   integer, parameter :: exportFieldCount = 24
@@ -73,6 +77,8 @@ module ipeCap
         "hall_conductance      ", "2d                    ", &
         "pedersen_conductance  ", "2d                    "  &
       /), shape(exportFieldNames), order=(/2,1/))
+      
+  logical :: UseTestCond = .false.
   
   private
 
@@ -81,6 +87,124 @@ module ipeCap
   !-----------------------------------------------------------------------------
   contains
   !-----------------------------------------------------------------------------
+
+  subroutine CopyAndReplicateImported2DField(vm, field, target, rc)
+    type(ESMF_VM), intent(in) :: vm
+    type(ESMF_Field), intent(in) :: field
+    real(prec), intent(inout) :: target(:,:)
+    integer, intent(out) :: rc
+    integer(ESMF_KIND_I4) :: localStatus(1), globalStatus(1)
+
+    ! Each PET receives only its local latitude slab.  First verify that every
+    ! PET copied its slab successfully, then assemble the complete RIM grid on
+    ! every PET because the IPE flux-tube decomposition needs nonlocal values.
+    call CopyImported2DField(field, target, rc)
+    localStatus = merge(1_ESMF_KIND_I4, 0_ESMF_KIND_I4, rc == ESMF_SUCCESS)
+    call ESMF_VMAllReduce(vm, localStatus, globalStatus, 1, &
+      ESMF_REDUCE_MIN, rc=rc)
+    if (rc /= ESMF_SUCCESS) return
+    if (globalStatus(1) == 0) then
+      call ESMF_LogSetError(ESMF_RC_INTNRL_BAD, &
+        msg="Failed to copy imported RIM field", line=__LINE__, &
+        file=__FILE__, rcToReturn=rc)
+      return
+    end if
+
+    call ReplicateImported2DField(vm, target, rc)
+  end subroutine CopyAndReplicateImported2DField
+
+  subroutine CopyImported2DField(field, target, rc)
+    type(ESMF_Field), intent(in) :: field
+    real(prec), intent(inout) :: target(:,:)
+    integer, intent(out) :: rc
+
+    real(ESMF_KIND_R8), pointer :: fieldPtr2d(:,:)
+    integer :: istr, iend, jstr, jend
+
+    rc = ESMF_SUCCESS
+    nullify(fieldPtr2d)
+    target = 0.0_prec
+
+    call ESMF_FieldGet(field, farrayPtr=fieldPtr2d, rc=rc)
+    if (rc /= ESMF_SUCCESS) return
+
+    istr = lbound(fieldPtr2d, dim=1)
+    iend = ubound(fieldPtr2d, dim=1)
+    jstr = lbound(fieldPtr2d, dim=2)
+    jend = ubound(fieldPtr2d, dim=2)
+
+    target(istr:iend, jstr:jend) = fieldPtr2d(istr:iend, jstr:jend)
+
+  end subroutine CopyImported2DField
+
+  subroutine ReplicateImported2DField(vm, fieldData, rc)
+    type(ESMF_VM), intent(in) :: vm
+    real(prec), intent(inout) :: fieldData(:,:)
+    integer, intent(out) :: rc
+
+    real(prec) :: sendData(size(fieldData)), recvData(size(fieldData))
+
+    ! CopyImported2DField leaves entries outside the local slab at zero, so a
+    ! SUM reduction reconstructs the global nonoverlapping field.
+    sendData = reshape(fieldData, shape(sendData))
+    call ESMF_VMAllReduce(vm, sendData, recvData, size(fieldData), &
+      ESMF_REDUCE_SUM, rc=rc)
+    if (rc /= ESMF_SUCCESS) return
+    fieldData = reshape(recvData, shape(fieldData))
+  end subroutine ReplicateImported2DField
+
+  subroutine SetTestCond(name, field, ptr2d, rc)
+    character(len=*), intent(in) :: name
+    type(ESMF_Field), intent(in) :: field
+    real(ESMF_KIND_R8), pointer, intent(inout) :: ptr2d(:,:)
+    integer, intent(out) :: rc
+
+    type(ESMF_Grid) :: grid
+    integer :: i, j
+    integer :: istr, iend, jstr, jend
+    real(ESMF_KIND_R8) :: Val0, Lon, Lat
+    real(ESMF_KIND_R8), pointer :: Lon_I(:), Lat_I(:)
+    real(ESMF_KIND_R8), parameter :: Hall0 = 3.0_ESMF_KIND_R8
+    real(ESMF_KIND_R8), parameter :: Ped0  = 5.0_ESMF_KIND_R8
+    real(ESMF_KIND_R8), parameter :: Coef  = 1.0e-5_ESMF_KIND_R8
+
+    rc = ESMF_SUCCESS
+
+    select case (trim(name))
+    case ("hall_conductance")
+      Val0 = Hall0
+    case ("pedersen_conductance")
+      Val0 = Ped0
+    case default
+      return
+    end select
+
+    istr = lbound(ptr2d, dim=1)
+    iend = ubound(ptr2d, dim=1)
+    jstr = lbound(ptr2d, dim=2)
+    jend = ubound(ptr2d, dim=2)
+
+    nullify(Lon_I, Lat_I)
+    call ESMF_FieldGet(field, grid=grid, rc=rc)
+    if (rc /= ESMF_SUCCESS) return
+
+    call ESMF_GridGetCoord(grid, coordDim=1, staggerLoc=ESMF_STAGGERLOC_CORNER, &
+      farrayPtr=Lon_I, rc=rc)
+    if (rc /= ESMF_SUCCESS) return
+
+    call ESMF_GridGetCoord(grid, coordDim=2, staggerLoc=ESMF_STAGGERLOC_CORNER, &
+      farrayPtr=Lat_I, rc=rc)
+    if (rc /= ESMF_SUCCESS) return
+
+    do j = jstr, jend
+      Lat = Lat_I(j)
+      do i = istr, iend
+        Lon = Lon_I(i)
+        ptr2d(i,j) = Val0 + Coef * abs(Lon) * (90.0_ESMF_KIND_R8 - abs(Lat))
+      end do
+    end do
+
+  end subroutine SetTestCond
 
   subroutine SetServices(gcomp, rc)
     type(ESMF_GridComp)  :: gcomp
@@ -324,6 +448,13 @@ module ipeCap
       return  ! bail out
     ! initialize internal state
     nullify(is % model % nodeToIndexMap)
+    nullify(is % model % rim_jfac)
+    nullify(is % model % rim_epot)
+    nullify(is % model % rim_aver)
+    nullify(is % model % rim_diff)
+    is % model % rim_epot_received = .false.
+    is % model % rim_aver_received = .false.
+    is % model % rim_diff_received = .false.
 
     ipe => is % model % ipe
 
@@ -367,6 +498,21 @@ module ipeCap
         line=__LINE__, &
         file=__FILE__)) &
         return  ! bail out
+
+      allocate(is % model % rim_jfac(kmlonp1, kmlat), &
+               is % model % rim_epot(kmlonp1, kmlat), &
+               is % model % rim_aver(kmlonp1, kmlat), &
+               is % model % rim_diff(kmlonp1, kmlat), stat=stat)
+      if (ESMF_LogFoundAllocError(statusToCheck=stat, msg=ESMF_LOGERR_PASSTHRU, &
+        line=__LINE__,  &
+        file=__FILE__,  &
+        rcToReturn=rc)) &
+        return  ! bail out
+
+      is % model % rim_jfac = 0.0_prec
+      is % model % rim_epot = 0.0_prec
+      is % model % rim_aver = 0.0_prec
+      is % model % rim_diff = 0.0_prec
     end if
 
     ! realize connected Fields in the importState
@@ -429,9 +575,15 @@ module ipeCap
     ! local variables
     type(ESMF_Field) :: field
     type(ESMF_State) :: exportState
+    type(ESMF_Clock) :: clock
+    type(IPE_InternalState_Type)  :: is
+    type(IPE_Model),      pointer :: ipe
     integer :: verbosity, item, itemCount
+    integer :: i, j, istr, iend, jstr, jend
     character(len=ESMF_MAXSTR) :: name
     character(ESMF_MAXSTR), allocatable :: itemNameList(:)
+    real(ESMF_KIND_R8), dimension(:,:), pointer :: fieldPtr2d
+    real(prec),         dimension(:,:), pointer :: modelPtr2d
 
     ! local parameters
     character(len=*), parameter :: rName = "DataInitialize"
@@ -448,6 +600,12 @@ module ipeCap
 
     ! Get export state
     call NUOPC_ModelGet(gcomp, exportState=exportState, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
+      line=__LINE__,  &
+      file=__FILE__)) &
+      return  ! bail out
+
+    call ESMF_GridCompGet(gcomp, clock=clock, rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
       line=__LINE__,  &
       file=__FILE__)) &
@@ -477,6 +635,29 @@ module ipeCap
       file=__FILE__)) &
       return  ! bail out
 
+    nullify(ipe)
+    call ESMF_GridCompGetInternalState(gcomp, is, rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
+      line=__LINE__,  &
+      file=__FILE__)) &
+      return  ! bail out
+    ipe => is % model % ipe
+
+    if (.not.associated(ipe)) then
+      call ESMF_LogSetError(ESMF_RC_PTR_NOTALLOC, &
+        msg="IPE model unavailable", &
+        line=__LINE__,  &
+        file=__FILE__,  &
+        rcToReturn=rc)
+      return  ! bail out
+    end if
+
+    call Refresh_IPE_Electrodynamics(ipe, clock, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
+      line=__LINE__,  &
+      file=__FILE__)) &
+      return  ! bail out
+
     ! Loop over fields and mark them updated
     do item = 1, itemCount
        call ESMF_StateGet(exportState, itemName=trim(itemNameList(item)), field=field, rc=rc)
@@ -484,6 +665,37 @@ module ipeCap
          line=__LINE__,  &
          file=__FILE__)) &
          return  ! bail out
+
+       nullify(modelPtr2d, fieldPtr2d)
+       select case (trim(itemNameList(item)))
+       case ("hall_conductance")
+          modelPtr2d(1:,1:) => ipe % eldyn % geomag_hall_conductivity
+       case ("pedersen_conductance")
+          modelPtr2d(1:,1:) => ipe % eldyn % geomag_pedersen_conductivity
+       end select
+
+       if (associated(modelPtr2d)) then
+          call ESMF_FieldGet(field, farrayPtr=fieldPtr2d, rc=rc)
+          if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
+            line=__LINE__,  &
+            file=__FILE__)) &
+            return  ! bail out
+
+          if (UseTestCond) then
+             call SetTestCond(trim(itemNameList(item)), field, fieldPtr2d, rc)
+          else
+             istr = lbound(fieldPtr2d, dim=1)
+             iend = ubound(fieldPtr2d, dim=1)
+             jstr = lbound(fieldPtr2d, dim=2)
+             jend = ubound(fieldPtr2d, dim=2)
+
+             do j = jstr, jend
+                do i = istr, iend
+                   fieldPtr2d(i,j) = modelPtr2d(i,j)
+                end do
+             end do
+          end if
+       end if
 
        call NUOPC_SetAttribute(field, name="Updated", value="true", rc=rc)
        if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
@@ -522,6 +734,7 @@ module ipeCap
     type(ESMF_Clock)   :: clock
     type(ESMF_Time)    :: currTime
     type(ESMF_State)   :: importState, exportState
+    type(ESMF_VM)      :: vm
     type(ESMF_Field), pointer :: fieldList(:)
 
     type(IPE_InternalState_Type)  :: is
@@ -534,6 +747,7 @@ module ipeCap
     integer :: kp, lp, mp
     integer :: numLocalNodes
     integer :: verbosity, diagnostic
+    integer :: nField
     integer(ESMF_KIND_R8) :: advanceCount
     character(len=ESMF_MAXSTR) :: name
     character(len=ESMF_MAXSTR) :: timeStr
@@ -619,6 +833,17 @@ module ipeCap
       return  ! bail out
     end if
 
+    ! Imported forcing is valid for one ModelAdvance call only.  Disable the
+    ! previous forcing until all required fields are received successfully.
+    call ipe % plasma % Disable_RIM_Aurora()
+    call ipe % eldyn % Disable_RIM_Potential()
+    this % rim_epot_received = .false.
+    this % rim_aver_received = .false.
+    this % rim_diff_received = .false.
+
+    call ESMF_GridCompGet(gcomp, vm=vm, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
+      line=__LINE__, file=__FILE__)) return
     kps = 1
     lps = ipe % mpi_layer % lp_low
     mps = ipe % mpi_layer % mp_low
@@ -628,16 +853,18 @@ module ipeCap
     nullify(fieldList, connectedList, standardNameList)
 
     if (advanceCount > 0) then
-      call NUOPC_GetStateMemberLists(importState, &
+    call NUOPC_GetStateMemberLists(importState, &
         StandardNameList=standardNameList, ConnectedList=connectedList, &
         fieldList=fieldList, nestedFlag=.true., rc=rc)
-      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
         line=__LINE__,  &
         file=__FILE__)) &
         return  ! bail out
     end if
 
-    if (associated(fieldList) .and. size(fieldList, dim=1) > 0) then
+    nField = 0
+    if (associated(fieldList)) nField = size(fieldList, dim=1)
+    if ( nField > 0) then
 
       if (.not.associated(this % nodeToIndexMap)) then
         call ESMF_LogSetError(ESMF_RC_PTR_NOTALLOC, &
@@ -651,15 +878,6 @@ module ipeCap
       numLocalNodes = size(this % nodeToIndexMap, 1)
 
       do item = 1, size(fieldList)
-        ! --- get field data
-        nullify(fieldPtr)
-        call ESMF_FieldGet(fieldList(item), farrayPtr=fieldPtr, rc=rc)
-        if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
-          line=__LINE__,  &
-          file=__FILE__)) &
-          return  ! bail out
-
-        ! -- identify IPE neutral array receiving imported field data
         nullify(modelPtr3d)
         select case (trim(standardNameList(item)))
           case ("temp_neutral")
@@ -676,17 +894,64 @@ module ipeCap
             modelPtr3d(kps:,lps:,mps:) => ipe % neutrals % molecular_oxygen
           case ("N2_Density")
             modelPtr3d(kps:,lps:,mps:) => ipe % neutrals % molecular_nitrogen
-          case default
-            ! -- unavailable neutrals array, skip it
-            cycle
         end select
 
-        do id = 1, numLocalNodes
-          kp = this % nodeToIndexMap(id, 1)
-          lp = this % nodeToIndexMap(id, 2)
-          mp = this % nodeToIndexMap(id, 3)
-          modelPtr3d(kp, lp, mp) = fieldPtr(id)
-        end do
+        if (associated(modelPtr3d)) then
+          ! Existing WAM->IPE mesh imports remain 1-D fields.
+          nullify(fieldPtr)
+          call ESMF_FieldGet(fieldList(item), farrayPtr=fieldPtr, rc=rc)
+          if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
+            line=__LINE__,  &
+            file=__FILE__)) &
+            return  ! bail out
+
+          do id = 1, numLocalNodes
+            kp = this % nodeToIndexMap(id, 1)
+            lp = this % nodeToIndexMap(id, 2)
+            mp = this % nodeToIndexMap(id, 3)
+            modelPtr3d(kp, lp, mp) = fieldPtr(id)
+          end do
+        else
+          ! RIM->IPE fields are 2-D grid fields. Import and retain them, but
+          ! do not yet modify the active IPE electrodynamics solve.
+          ! RIM sends kmlon unique longitudes.  Restore the duplicate periodic
+          ! endpoint expected by the legacy IPE arrays after each successful
+          ! field import.
+          select case (trim(standardNameList(item)))
+            case ("jFac")
+              call CopyAndReplicateImported2DField(vm, fieldList(item), &
+                this % rim_jfac, rc)
+              if (rc == ESMF_SUCCESS) &
+                this % rim_jfac(kmlonp1,:) = this % rim_jfac(1,:)
+            case ("Epot")
+              call CopyAndReplicateImported2DField(vm, fieldList(item), &
+                this % rim_epot, rc)
+              if (rc == ESMF_SUCCESS) then
+                this % rim_epot(kmlonp1,:) = this % rim_epot(1,:)
+                this % rim_epot_received = .true.
+              end if
+            case ("Aver")
+              call CopyAndReplicateImported2DField(vm, fieldList(item), &
+                this % rim_aver, rc)
+              if (rc == ESMF_SUCCESS) then
+                this % rim_aver(kmlonp1,:) = this % rim_aver(1,:)
+                this % rim_aver_received = .true.
+              end if
+            case ("Diff")
+              call CopyAndReplicateImported2DField(vm, fieldList(item), &
+                this % rim_diff, rc)
+              if (rc == ESMF_SUCCESS) then
+                this % rim_diff(kmlonp1,:) = this % rim_diff(1,:)
+                this % rim_diff_received = .true.
+              end if
+            case default
+              cycle
+          end select
+          if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
+            line=__LINE__,  &
+            file=__FILE__)) &
+            return  ! bail out
+        end if
 
         ! -- write import fields
         if (ipe % parameters % import_write > 0) then
@@ -735,6 +1000,19 @@ module ipeCap
         return  ! bail out
     end if
 
+    ! Startup imports are intentionally ignored.  On later advances, activate
+    ! a forcing only when all fields required by that forcing arrived now.
+    if (advanceCount > 0 .and. this % rim_epot_received) then
+      call ipe % eldyn % Set_RIM_Potential(this % rim_epot, rc)
+      if (rc /= ESMF_SUCCESS) return
+    end if
+
+    if (advanceCount > 0 .and. this % rim_aver_received .and. &
+        this % rim_diff_received) then
+      call ipe % plasma % Set_RIM_Aurora(this % rim_aver, this % rim_diff, rc)
+      if (rc /= ESMF_SUCCESS) return
+    end if
+
     ! -- advance IPE model
     call Update_IPE(ipe, clock, rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, &
@@ -752,7 +1030,9 @@ module ipeCap
       file=__FILE__)) &
       return  ! bail out
 
-    if (associated(fieldList) .and. size(fieldList, dim=1) > 0) then
+    nField = 0
+    if (associated(fieldList)) nField = size(fieldList, dim=1)
+    if (nField > 0) then
 
       if (.not.associated(this % nodeToIndexMap)) then
         call ESMF_LogSetError(ESMF_RC_PTR_NOTALLOC, &
@@ -859,16 +1139,20 @@ module ipeCap
             file=__FILE__)) &
             return  ! bail out
 
-          ! --- fill field data
-          istr = lbound(fieldPtr2d, dim=1)
-          iend = ubound(fieldPtr2d, dim=1)
-          jstr = lbound(fieldPtr2d, dim=2)
-          jend = ubound(fieldPtr2d, dim=2)
-          do j = jstr, jend
-            do i = istr, iend
-              fieldPtr2d(i,j) = modelPtr2d(i,j)
+          if (UseTestCond) then
+            call SetTestCond(trim(standardNameList(item)), fieldList(item), fieldPtr2d, rc)
+          else
+            ! --- fill field data
+            istr = lbound(fieldPtr2d, dim=1)
+            iend = ubound(fieldPtr2d, dim=1)
+            jstr = lbound(fieldPtr2d, dim=2)
+            jend = ubound(fieldPtr2d, dim=2)
+            do j = jstr, jend
+              do i = istr, iend
+                fieldPtr2d(i,j) = modelPtr2d(i,j)
+              end do
             end do
-          end do
+          end if
 
           ! -- write export fields
           if (ipe % parameters % export_write > 0) then
@@ -986,6 +1270,43 @@ module ipeCap
         rcToReturn=rc)) &
         return  ! bail out
       nullify(this % nodeToIndexMap)
+    end if
+
+    if (associated(this % rim_jfac)) then
+      deallocate(this % rim_jfac, stat=stat)
+      if (ESMF_LogFoundDeallocError(statusToCheck=stat, msg=ESMF_LOGERR_PASSTHRU, &
+        line=__LINE__,  &
+        file=__FILE__,  &
+        rcToReturn=rc)) &
+        return  ! bail out
+      nullify(this % rim_jfac)
+    end if
+    if (associated(this % rim_epot)) then
+      deallocate(this % rim_epot, stat=stat)
+      if (ESMF_LogFoundDeallocError(statusToCheck=stat, msg=ESMF_LOGERR_PASSTHRU, &
+        line=__LINE__,  &
+        file=__FILE__,  &
+        rcToReturn=rc)) &
+        return  ! bail out
+      nullify(this % rim_epot)
+    end if
+    if (associated(this % rim_aver)) then
+      deallocate(this % rim_aver, stat=stat)
+      if (ESMF_LogFoundDeallocError(statusToCheck=stat, msg=ESMF_LOGERR_PASSTHRU, &
+        line=__LINE__,  &
+        file=__FILE__,  &
+        rcToReturn=rc)) &
+        return  ! bail out
+      nullify(this % rim_aver)
+    end if
+    if (associated(this % rim_diff)) then
+      deallocate(this % rim_diff, stat=stat)
+      if (ESMF_LogFoundDeallocError(statusToCheck=stat, msg=ESMF_LOGERR_PASSTHRU, &
+        line=__LINE__,  &
+        file=__FILE__,  &
+        rcToReturn=rc)) &
+        return  ! bail out
+      nullify(this % rim_diff)
     end if
 
     ! extro
