@@ -116,14 +116,21 @@ C... FRPAS= fraction of flux lost in plasmasphere
            PROB(I_energy)=0.2526*EXP(-0.2526*E(I_energy))
  200     CONTINUE
 
-      !.. Get production frequencies (RJOX,RJN2,RJO2,RJHE) for the energy cells
-      IF(ABS((F107-F107SV)/F107).GE.0.05) THEN
-        F107SV=F107
-        CALL CONVF_EUVAC(IEMAX,F107,F107A,E,DELTE,UVFAC,
+      !.. Get production frequencies (RJOX,RJN2,RJO2,RJHE) for the energy cells.
+      !.. Computed on every call. The original code recomputed them only when
+      !.. F10.7 had changed by >= 5% since the SAVEd F107SV, but RJOX..RJHE are
+      !.. automatic (stack) arrays, so every call after the first reused whatever
+      !.. the previous call had left on the stack: valid for consecutive tubes of
+      !.. one time step, garbage for the first tube of each step (zero secondary
+      !.. ionization, wrong heating), and history dependent, which also made
+      !.. checkpoint restarts inexact. Cost of CONVF_EUVAC is negligible.
+      F107SV=F107
+      CALL CONVF_EUVAC(IEMAX,F107,F107A,E,DELTE,UVFAC,
      >   RJOX,RJN2,RJO2,RJHE)
-      ENDIF  !.. Endif F107
 
       j_apex=(JMAX+1)/2
+      IPAS=JMIN   !.. initialization fix: defined even if no point lies below ZPAS
+      PASK=0.0    !.. initialization fix: defined even if VTOT*BM(j120N) <= 0
 
       !.. Set pitch angle trapping factor. FPAS is controlled by input
       !.. parameter FRPAS. There are several options. NOTE - to find
@@ -560,8 +567,13 @@ C..... be written to avoid this if necessary.
       DOUBLE PRECISION BM(FLDIM),Z(FLDIM)
       !.. RBM used in pitch angle variation
       RBM=0.667/BM(M)
+      RAVMU=1.73   !.. initialization fix (see loop below)
       DO 56 J=JMIN,JMAX
       !.. pitch angle variation above Z(M)
+      !.. RAVMU is left unchanged at Z(J) == Z(M) (the reference point and its
+      !.. conjugate), i.e. it keeps the value of the previous point J-1, which is
+      !.. what the original code did implicitly; RAVMU is now initialised before
+      !.. the loop so that this is defined on the first point as well.
       IF(Z(J).GT.Z(M)) RAVMU=1.0/SQRT(1.0-BM(J)*RBM)
       IF(Z(J).LT.Z(M)) RAVMU=1.73
       !.. To reset after solution

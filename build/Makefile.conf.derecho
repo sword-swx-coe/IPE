@@ -1,0 +1,100 @@
+# Makefile.conf for NCAR derecho, Intel classic Fortran (ifort 2021.10) + cray-mpich 8.1.25.
+# UM Makefile system with MILE (-DHAVE_MILE), i.e. the same model configuration as
+# Makefile.conf.mac.m3max. Load the toolchain first:
+#     module purge; module use -a modulefiles; module load derecho.intel
+# then:  python3 Config.py -conf=derecho ; make -j 8      -> bin/ipe.exe
+# ext/Electrodynamics and ext/srcIndices are compiled with THIS file (their src/Makefile
+# picks up ${BUILDDIR}/Makefile.conf through build/Makefile.dirs), so no ifort-specific
+# config is needed inside ext/.
+
+SHELL=/bin/sh
+
+MPIFORT = mpifort
+
+# Define compilers and linker:
+COMPILE.f77 = ${MPIFORT}
+COMPILE.f90 = ${MPIFORT}
+LINK.f90 = ${MPIFORT}
+AR = ar -rs
+
+# Define precision (default REAL stays 4 bytes, as in the gfortran build):
+SINGLEPREC =
+DOUBLEPREC = -r8
+PRECISION  =
+
+# Dependency install directories (spack-stack 1.5.1 unified-env, as loaded by derecho.intel)
+SPACK_INTEL = /glade/work/epicufsrt/contrib/spack-stack/derecho/spack-stack-1.5.1/envs/unified-env/install/intel/2021.10.0
+HDF5_INSTALL_DIR = ${SPACK_INTEL}/hdf5-1.14.0-ecql6vk
+PNETCDF_INSTALL_DIR = ${SPACK_INTEL}/parallel-netcdf-1.12.2-46rksgd
+COMIO_INSTALL_DIR = /glade/work/akubaryk/contrib/comio/v0.0.10/install
+
+# These are all the places to look for include and mod files:
+FORTRANMODULES =
+INCLUDEDIR = -I${SHAREDDIR} -I${IODIR}/src -I${MILEDIR}/src
+HDF5INCLUDE = -I${HDF5_INSTALL_DIR}/lib
+NETCDFINCLUDE =
+PNETCDFINCLUDE = -I${PNETCDF_INSTALL_DIR}/include
+COMIOINCLUDE = -I${COMIO_INSTALL_DIR}/include
+SEARCH = ${FORTRANMODULES} ${INCLUDEDIR} ${HDF5INCLUDE} ${NETCDFINCLUDE} ${PNETCDFINCLUDE} ${COMIOINCLUDE} ${EXTRASEARCH}
+
+# These are places to look for libraries:
+IPELIBDIRS = -L${MILEDIR}/lib -L${IODIR}/lib -L${LIBDIR}
+SYSTEMLIBDIRS = -L${COMIO_INSTALL_DIR}/lib -L${HDF5_INSTALL_DIR}/lib -L${PNETCDF_INSTALL_DIR}/lib
+
+# These are the libraries (ESMF is not needed: only IPE_Wrapper.F90, which this build
+# does not compile, uses it; COMIO here was built with HDF5):
+IPELIBS = -lIPE -lEfield -lDynamo -lFlip -lMsise -lShared -lIE -lIO
+SYSTEMLIBS = -Wl,-rpath,${HDF5_INSTALL_DIR}/lib -Wl,-rpath,${PNETCDF_INSTALL_DIR}/lib \
+             -lcomio -lhdf5_hl_fortran -lhdf5_hl -lhdf5_fortran -lhdf5 -lpnetcdf -lm
+
+# These are the preprocessor options:
+PreProc = -DHAVE_MPI -DHAVE_MILE -DNEEDMODTIMECONVERT -DNEEDMODIOUNIT
+
+# If you need some debug flags, set DEBUG = ${DEBUGFLAG}:
+DEBUGFLAG = -g -traceback -check all,noarg_temp_created -fpe0
+DEBUG =
+
+# Define some flags:
+#  -fp-model precise : value-safe floating point (no reassociation), needed for
+#                      run-to-run and restart reproducibility
+#  -assume byterecl  : RECL in bytes, as gfortran
+F77FLAGS = -extend-source 132
+
+OPT0 = -O0
+OPT1 = -O1
+OPT2 = -O2
+OPT3 = -O3
+OPT4 = -O3
+
+CFLAG = ${SEARCH} -w ${DEBUG} -fp-model precise -assume byterecl -march=core-avx2
+
+Cflag0  = ${CFLAG} ${PRECISION} ${OPT0}
+Cflag1  = ${CFLAG} ${PRECISION} ${OPT1}
+Cflag2  = ${CFLAG} ${PRECISION} ${OPT2}
+Cflag3  = ${CFLAG} ${PRECISION} ${OPT3}
+Cflag4  = ${CFLAG} ${PRECISION} ${OPT4}
+
+#
+#       General rules
+#
+
+.SUFFIXES:
+.SUFFIXES: .f90 .F90 .f .for .ftn .o
+
+.f90.o:
+	${COMPILE.f90} -c ${Cflag2} $<
+
+.F90.o:
+	${COMPILE.f90} -c ${PreProc} ${Cflag2} $<
+
+.f.o:
+	${COMPILE.f77} -c ${Cflag2} ${F77FLAGS} $<
+
+.for.o:
+	${COMPILE.f77} -c ${Cflag2} -extend-source 132 $<
+
+.ftn.o:
+	${COMPILE.f77} -c ${Cflag2} -extend-source 132 $<
+
+clean:
+	rm -f *~ core *.o *.mod fort.* a.out *.exe *.a *.so *.protex ${MY_LIB}

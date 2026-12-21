@@ -75,6 +75,7 @@ MODULE IPE_Model_Parameters_Class
 
      !FileIO
      LOGICAL        :: read_apex_neutrals
+     LOGICAL        :: msis_on_restart
      LOGICAL        :: read_geographic_neutrals
      LOGICAL        :: write_apex_neutrals
      LOGICAL        :: write_geographic_neutrals
@@ -155,6 +156,7 @@ CONTAINS
     INTEGER        :: f107_kp_read_in_start
     CHARACTER(200) :: f107_kp_file
     LOGICAL        :: read_apex_neutrals
+    LOGICAL        :: msis_on_restart
     LOGICAL        :: read_geographic_neutrals
     LOGICAL        :: write_apex_neutrals
     LOGICAL        :: write_geographic_neutrals
@@ -244,7 +246,7 @@ CONTAINS
          solarwind_By, solarwind_angle, &
          solarwind_velocity, solarwind_Bz, solarwind_density
     NAMELIST / FileIO / &
-         read_apex_neutrals, read_geographic_neutrals, &
+         read_apex_neutrals, msis_on_restart, read_geographic_neutrals, &
          write_apex_neutrals, write_geographic_neutrals, &
          write_geographic_eldyn, write_apex_eldyn, &
          file_output_frequency, file_prefix, file_extension, &
@@ -310,6 +312,11 @@ CONTAINS
 
     ! FileIO !
     read_apex_neutrals        = .TRUE.
+    ! When restarting from a state file with read_apex_neutrals = T, call MSIS/HWM at the first
+    ! step (elapsed_sec = 0) as an uninterrupted run would have, so that a checkpoint restart is
+    ! bit-identical to the continuous run. Default F keeps the historical behaviour (the file's
+    ! neutrals are used until the first MSIS_TIME_STEP boundary).
+    msis_on_restart           = .FALSE.
     read_geographic_neutrals  = .TRUE.
     write_apex_neutrals       = .TRUE.
     write_geographic_neutrals = .TRUE.
@@ -430,15 +437,32 @@ CONTAINS
         line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
 #endif
 
+      ! Every namelist READ is checked. A malformed group (e.g. an unquoted
+      ! string value such as FILE_EXTENSION = .nc) used to abort the READ
+      ! silently, leaving every variable listed after the bad token at its
+      ! default; MSIS_ON_RESTART was lost that way (2026-10-30). A positive
+      ! IOSTAT is now fatal. A group that is absent from IPE.inp is allowed,
+      ! since decks legitimately omit some groups (srcData/IPE.inp has no
+      ! &INDICESFILES); compilers that report it (IOSTAT < 0) get a note,
+      ! gfortran returns 0 for an absent group in an internal file.
       READ(cInputFileBuffer, NML = SpaceManagement, IOSTAT = iostatus )
+      IF ( namelist_read_failed( iostatus, "SpaceManagement", __LINE__, rc ) ) RETURN
       READ(cInputFileBuffer, NML = TimeStepping, IOSTAT = iostatus )
+      IF ( namelist_read_failed( iostatus, "TimeStepping", __LINE__, rc ) ) RETURN
       READ(cInputFileBuffer, NML = Forcing, IOSTAT = iostatus )
+      IF ( namelist_read_failed( iostatus, "Forcing", __LINE__, rc ) ) RETURN
       READ(cInputFileBuffer, NML = FileIO, IOSTAT = iostatus )
+      IF ( namelist_read_failed( iostatus, "FileIO", __LINE__, rc ) ) RETURN
       READ(cInputFileBuffer, NML = IPECAP, IOSTAT = iostatus )
+      IF ( namelist_read_failed( iostatus, "IPECAP", __LINE__, rc ) ) RETURN
       READ(cInputFileBuffer, NML = ElDyn, IOSTAT = iostatus )
+      IF ( namelist_read_failed( iostatus, "ElDyn", __LINE__, rc ) ) RETURN
       READ(cInputFileBuffer, NML = Operational, IOSTAT = iostatus )
+      IF ( namelist_read_failed( iostatus, "Operational", __LINE__, rc ) ) RETURN
       READ(cInputFileBuffer, NML = MILE, IOSTAT = iostatus )
+      IF ( namelist_read_failed( iostatus, "MILE", __LINE__, rc ) ) RETURN
       READ(cInputFileBuffer, NML = INDICESFILES, IOSTAT = iostatus )
+      IF ( namelist_read_failed( iostatus, "INDICESFILES", __LINE__, rc ) ) RETURN
 
       !READ( UNIT = fUnit, NML = SpaceManagement, IOSTAT = iostatus )
       !IF ( ipe_iostatus_check( iostatus, &
@@ -578,6 +602,7 @@ CONTAINS
    params % nhemi_power_index         = nhemi_power_index
    params % shemi_power_index         = shemi_power_index
    params % read_apex_neutrals        = read_apex_neutrals
+   params % msis_on_restart           = msis_on_restart
    params % read_geographic_neutrals  = read_geographic_neutrals
    params % write_apex_neutrals       = write_apex_neutrals
    params % write_geographic_neutrals = write_geographic_neutrals
@@ -677,6 +702,30 @@ CONTAINS
       useMile = .true.
    endif
    
+  CONTAINS
+
+    LOGICAL FUNCTION namelist_read_failed( status, group, line, rc )
+      ! .TRUE. (and rc set) when the namelist READ of GROUP hit a syntax
+      ! error (IOSTAT > 0). An absent group is only noted on rank 0, and only
+      ! by compilers that flag it with IOSTAT < 0 (Intel); gfortran gives 0.
+      INTEGER,          INTENT(in)  :: status
+      CHARACTER(len=*), INTENT(in)  :: group
+      INTEGER,          INTENT(in)  :: line
+      INTEGER, OPTIONAL, INTENT(out) :: rc
+
+      namelist_read_failed = .FALSE.
+      IF ( status > 0 ) THEN
+        namelist_read_failed = ipe_status_check( .FALSE., &
+             msg="Syntax error in namelist group &"//TRIM(group)// &
+                 " of IPE.inp (check for unquoted strings or misspelt names)", &
+             line=line, file=__FILE__, rc=rc )
+      ELSE IF ( status < 0 ) THEN
+        IF ( mpi_layer % rank_id == 0 ) &
+          WRITE(*,*) "-> namelist group &"//TRIM(group)// &
+                     " not found in IPE.inp; using defaults"
+      ENDIF
+    END FUNCTION namelist_read_failed
+
  END SUBROUTINE Build_IPE_Model_Parameters
 
 END MODULE IPE_Model_Parameters_Class

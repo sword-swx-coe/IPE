@@ -1,0 +1,31 @@
+##### IPE with MILE (UM Makefile system) on NCAR derecho, Intel ifort 2021.10 + cray-mpich 8.1.25
+##### (tested 2026-11-29, branch hemispheric-exb)
+#
+# Why not INSTALL.derecho / INSTALL.derecho_nm: the autotools build defines HAVE_MPI, HAVE_COMIO and
+# HAVE_ESMF but not HAVE_MILE, so it builds a different model configuration from the UM Makefile
+# build used on the Mac (INSTALL.mac.m3max). It also stops in src/ipelib/dynamo since the sources
+# were renamed to .f90 (7a6e159, 2026-03-22) while Makefile.am still lists cons_module.f.
+
+# ---- 1. toolchain --------------------------------------------------------------------
+module purge
+module use -a modulefiles
+module load derecho.intel
+
+# ---- 2. external libraries, over https, pinned to the commits tested with this branch ----
+mkdir -p ext
+git clone https://github.com/GITMCode/Electrodynamics.git ext/Electrodynamics
+git clone https://github.com/GITMCode/srcIndices.git      ext/srcIndices
+
+# ---- 3. configure and build ------------------------------------------------------------
+python3 Config.py -conf=derecho        # links build/Makefile.conf.derecho, writes build/Makefile.dirs
+git -C ext/Electrodynamics checkout 756d8cb     # Config.py pulls the ext repos; pin them afterwards
+git -C ext/srcIndices      checkout 4484154
+(cd ext/Electrodynamics && ./config.sh --compiler gfortran)   # only creates build/Makefile.local; the
+(cd ext/srcIndices      && ./config.sh --compiler gfortran)   # compiler comes from IPE's Makefile.conf
+mkdir -p lib bin
+make                                   # ~1 min -> bin/ipe.exe
+
+# ---- 4. run ----------------------------------------------------------------------------
+# As on the Mac: IPE.inp needs a &MILE group (MILE_DIR -> ext/Electrodynamics/data/ext/) and the
+# static inputs must also be visible under UA/dataIn/ in the run directory. Quote every string
+# value in IPE.inp: a namelist syntax error now stops the run (see docs/RESTART_EXACTNESS.md).
