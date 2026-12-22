@@ -31,6 +31,7 @@ MODULE IPE_Model_Parameters_Class
      REAL(prec)    :: end_time
      REAL(prec)    :: msis_time_step
      CHARACTER(12) :: initial_timestamp
+     CHARACTER(12) :: end_timestamp
 
      ! Forcing
      REAL(prec)     :: solar_forcing_time_step
@@ -148,6 +149,7 @@ CONTAINS
     REAL(prec)     :: solar_forcing_time_step
     REAL(prec)     :: time_step, start_time, end_time, msis_time_step
     CHARACTER(12)  :: initial_timestamp
+    CHARACTER(12)  :: end_timestamp
     INTEGER        :: f107_kp_size
     INTEGER        :: f107_kp_interval
     INTEGER        :: f107_kp_skip_size
@@ -231,10 +233,16 @@ CONTAINS
 
     ! This is communication buffer for MILE strings
     CHARACTER(LEN=iCharLen_), DIMENSION(5 + nAmieFilesMax * 2) :: sbufMile
+
+    integer :: year, month, day, hour, minute
+    integer(8) :: unixtimeStartDay
+    integer(8) :: unixtimeStartTime
+    integer(8) :: unixtimeEndTime
     
     NAMELIST / SpaceManagement / grid_file
     NAMELIST / TimeStepping / &
-         time_step, start_time, end_time, msis_time_step, initial_timestamp
+         time_step, start_time, end_time, msis_time_step, &
+         initial_timestamp, end_timestamp
     NAMELIST / Forcing / &
          solar_forcing_time_step, &
          f107_kp_size, f107_kp_interval, f107_kp_skip_size, &
@@ -279,6 +287,7 @@ CONTAINS
     end_time    = 360.0_prec
     msis_time_step = 900.0_prec
     initial_timestamp = "201303160000"
+    end_timestamp = "201303160100"
 
     ! Forcing !
     solar_forcing_time_step = 60.0_prec
@@ -528,6 +537,7 @@ CONTAINS
 
    params % grid_file = grid_file
    params % initial_timestamp = initial_timestamp
+   params % end_timestamp = end_timestamp
    params % f107_kp_file = f107_kp_file
    params % mesh_write_file = mesh_write_file
    params % file_prefix = file_prefix
@@ -633,10 +643,45 @@ CONTAINS
 !        line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
 !#endif
 
-   params % time_step               = time_step
-   params % start_time              = start_time
-   params % end_time                = end_time
-   params % msis_time_step          = msis_time_step
+   params % time_step = time_step
+
+   ! Modifying how start time and end time are calculated:
+
+   call convert_time_from_datestamp( &
+        params % initial_timestamp, &
+        year, month, day, hour, minute )
+   
+   call convert_ymdhms_to_unix( &
+        year, month, day, hour, minute, 0, &
+        unixtimeStartTime)
+   call convert_ymdhms_to_unix( &
+        year, month, day, 0, 0, 0, &
+        unixtimeStartDay)
+
+   call convert_time_from_datestamp( &
+        params % end_timestamp, &
+        year, month, day, hour, minute )
+   
+   call convert_ymdhms_to_unix( &
+        year, month, day, hour, minute, 0, &
+        unixtimeEndTime)
+
+   ! Set the start time to the ut time in seconds from the start
+   ! of the day:
+   IF ( mpi_layer % rank_id == 0 ) THEN
+      write(*,*) ' *** Warning! Warning! Warning! Warning! ***'
+      write(*,*) '   --> IPE Behavior has changed!'
+      write(*,*) '   --> Setting start / end times based on:'
+      write(*,*) '   --> initial_timestamp : ', &
+           params % initial_timestamp
+      write(*,*) '   --> end_timestamp : ', &
+           params % end_timestamp
+      write(*,*) ' *** Warning! Warning! Warning! Warning! ***'
+   endif
+
+   params % start_time = unixtimeStartTime - unixtimeStartDay
+   params % end_time = unixtimeEndTime - unixtimeStartDay
+   params % msis_time_step = msis_time_step
    params % solar_forcing_time_step = solar_forcing_time_step
    params % mesh_height_min         = km_to_m * mesh_height_min
    params % mesh_height_max         = km_to_m * mesh_height_max
