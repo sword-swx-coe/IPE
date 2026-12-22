@@ -21,6 +21,72 @@ subroutine get_unit(ipetime, unit)
   endif
 end subroutine get_unit
 
+! ------------------------------------------------------------
+! General function available to whole code
+! ------------------------------------------------------------
+
+subroutine convert_time_from_datestamp( &
+     timestamp, year, month, day, hour, minute )
+
+  implicit none
+  
+  character(12), intent(in) :: timestamp
+  integer, intent(out) :: year, month, day, hour, minute
+
+  READ( timestamp, '(I4,I2.2,I2.2,I2.2,I2.2)' ) &
+       year, month, day, hour, minute
+    
+end subroutine convert_Time_From_Datestamp
+
+! ------------------------------------------------------------
+! Use Unix time to keep track of things -> moving in this
+! direction.  We are not there yet, but this is a useful
+! function.
+! ------------------------------------------------------------
+
+subroutine convert_ymdhms_to_unix( &
+     yearIn, month, day, hour, minute, second, &
+     unixtime)
+
+  implicit none
+  
+  integer, intent(in) :: yearIn, month, day, hour, minute, second
+  integer(8) :: unixtime
+
+  integer(8) :: era, yoe, doy, doe, days, year
+  ! Howard Hinnant's algorithm to compute days since 1970-01-01
+
+  year = yearIn
+  if (month <= 2) year = year - 1
+  if (year >= 0) then
+     era = year / 400
+  else
+     era = (year - 399) / 400
+  end if
+
+  yoe = year - era * 400
+  if (month > 2) then
+     doy = (153 * (month - 3) + 2) / 5 + day - 1
+  else
+     doy = (153 * (month + 9) + 2) / 5 + day - 1
+  end if
+
+  doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  days = era * 146097 + doe - 719468
+
+  ! Convert days to seconds, add time of day, and adjust for UTC offset (dt(4) is in minutes)
+  unixtime = &
+       days * 86400 + &
+       hour * 3600 + &
+       minute * 60 + &
+       second
+  
+end subroutine convert_ymdhms_to_unix
+
+
+! ------------------------------------------------------------
+! ------------------------------------------------------------
+
 MODULE IPE_Time_Class
 
 USE IPE_Precision
@@ -30,8 +96,13 @@ IMPLICIT NONE
   TYPE IPE_Time
     REAL(prec) :: utime
     REAL(prec) :: elapsed_sec
-    INTEGER    :: year, month, day, day_of_year, hour, minute
-    INTEGER(8) :: day_number
+    INTEGER :: year, month, day, hour, minute, second
+    integer :: day_of_year
+    INTEGER(8) :: day_number, iStep
+
+    integer(8) :: unixStartTime
+    integer(8) :: unixEndTime
+    integer(8) :: unixCurrentTime
 
     CONTAINS
 
@@ -61,43 +132,49 @@ IMPLICIT NONE
 CONTAINS
 
   SUBROUTINE Build_IPE_Time( time_tracker, time_stamp, rank_id )
+
     IMPLICIT NONE
+
     CLASS( IPE_Time ), INTENT(inout) :: time_tracker
     CHARACTER(12), INTENT(in)        :: time_stamp
     INTEGER, INTENT(in)              :: rank_id
 
-      CALL time_tracker % Time_From_DateStamp( time_stamp )
+    CALL time_tracker % Time_From_DateStamp( time_stamp )
 
-      CALL time_tracker % Calculate_DayNumber( )
-      CALL time_tracker % Calculate_UTime( )
-      ! The day of the year is calculated as the difference between the current
-      ! date and January 1 of the same year.
-      time_tracker % day_of_year = time_tracker % Calculate_Day_Difference( time_tracker % year, 1, 1 ) + 1
+    CALL time_tracker % Calculate_DayNumber( )
+    CALL time_tracker % Calculate_UTime( )
+    ! The day of the year is calculated as the difference between the current
+    ! date and January 1 of the same year.
+    time_tracker % day_of_year = time_tracker % Calculate_Day_Difference( time_tracker % year, 1, 1 ) + 1
 
-      time_tracker % elapsed_sec = 0.0_prec
+    time_tracker % elapsed_sec = 0.0_prec
+    time_tracker % iStep = 1
+    time_tracker % second = 0
 
-      if(rank_id.eq.0) then
-      write(6,*) ''
-      write(6,*) '***********************************************'
-      write(6,*) '*                                             *'
-      write(6,*) '*    IPE : Initial DateTime : ',time_stamp,'    *'
-      write(6,*) '*                                             *'
-      write(6,*) '***********************************************'
-      write(6,*) ''
-      endif
+    if(rank_id.eq.0) then
+       write(6,*) ''
+       write(6,*) '***********************************************'
+       write(6,*) '*                                             *'
+       write(6,*) '*    IPE : Initial DateTime : ',time_stamp,'    *'
+       write(6,*) '*                                             *'
+       write(6,*) '***********************************************'
+       write(6,*) ''
+    endif
 
   END SUBROUTINE Build_IPE_Time
 
   SUBROUTINE Set_Date_IPE_Time( time_tracker, year, month, day )
+
     IMPLICIT NONE
+
     CLASS( IPE_Time ), INTENT(inout) :: time_tracker
     INTEGER, INTENT(in)              :: year, month, day
 
-      time_tracker % year  = year
-      time_tracker % month = month
-      time_tracker % day   = day
+    time_tracker % year  = year
+    time_tracker % month = month
+    time_tracker % day   = day
 
-      CALL time_tracker % Calculate_DayNumber( )
+    CALL time_tracker % Calculate_DayNumber( )
 
   END SUBROUTINE Set_Date_IPE_Time
 
@@ -143,83 +220,99 @@ CONTAINS
   END SUBROUTINE Get_UTime_IPE_Time
 
   SUBROUTINE Update_IPE_Time( time_tracker, utime )
-   ! Uses the utime to advance the minute, hour, day, month, year
-   IMPLICIT NONE
-   CLASS( IPE_Time ), INTENT(inout) :: time_tracker
-   REAL(prec), INTENT(in), OPTIONAL :: utime
-   ! Local
-   INTEGER :: additional_hours, additional_days
 
-      IF( PRESENT( utime ) )THEN
-        time_tracker % utime = utime
-      ENDIF
+    ! Uses the utime to advance the minute, hour, day, month, year
+    IMPLICIT NONE
+    CLASS( IPE_Time ), INTENT(inout) :: time_tracker
+    REAL(prec), INTENT(in), OPTIONAL :: utime
+    ! Local
+    INTEGER :: additional_hours, additional_days
 
-      CALL time_tracker % Calculate_Hour_and_Minute( )
+    IF( PRESENT( utime ) )THEN
+       time_tracker % utime = utime
+    ENDIF
 
-      IF( time_tracker % minute >= 60 )THEN
+    CALL time_tracker % Calculate_Hour_and_Minute( )
 
-        additional_hours = MOD( time_tracker % minute, 59 )
-        time_tracker % minute = time_tracker % minute - additional_hours*60
-        time_tracker % hour   = time_tracker % hour + additional_hours
+    IF( time_tracker % minute >= 60 )THEN
 
-      ENDIF
+       additional_hours = MOD( time_tracker % minute, 59 )
+       time_tracker % minute = time_tracker % minute - additional_hours*60
+       time_tracker % hour   = time_tracker % hour + additional_hours
+
+    ENDIF
 
 
-      IF( time_tracker % hour >= 24 )THEN
+    IF( time_tracker % hour >= 24 )THEN
 
-        additional_days = MOD( time_tracker % hour, 23 )
-        time_tracker % hour = time_tracker % hour - additional_days*24
-        time_tracker % day_number  = time_tracker % day_number + additional_days
-        time_tracker % utime = time_tracker % utime - 86400.0_prec
+       additional_days = MOD( time_tracker % hour, 23 )
+       time_tracker % hour = time_tracker % hour - additional_days*24
+       time_tracker % day_number  = time_tracker % day_number + additional_days
+       time_tracker % utime = time_tracker % utime - 86400.0_prec
 
-      ENDIF
+    ENDIF
 
-      CALL time_tracker % Calculate_UTime( )
-      CALL time_tracker % Calculate_YearMonthDay( )
+    CALL time_tracker % Calculate_UTime( )
+    CALL time_tracker % Calculate_YearMonthDay( )
 
   END SUBROUTINE Update_IPE_Time
 
   SUBROUTINE Increment_IPE_Time( time_tracker, delta_utime )
-   ! Uses the utime to advance the minute, hour, day, month, year
-   IMPLICIT NONE
-   CLASS( IPE_Time ), INTENT(inout) :: time_tracker
-   REAL(prec), INTENT(in)           :: delta_utime
-   ! Local
-   INTEGER :: additional_hours, additional_days
-   INTEGER :: delta_day, delta_hour, delta_minute
+    
+    ! Uses the utime to advance the minute, hour, day, month, year
+    IMPLICIT NONE
+    
+    CLASS( IPE_Time ), INTENT(inout) :: time_tracker
+    REAL(prec), INTENT(in)           :: delta_utime
+    
+    ! Local
+    INTEGER :: additional_hours, additional_days
+    INTEGER :: delta_day, delta_hour, delta_minute
+    integer(8) :: unixtime
+    
+    time_tracker % elapsed_sec = time_tracker % elapsed_sec + delta_utime
+    time_tracker % utime = time_tracker % utime + delta_utime
+    time_tracker % iStep = time_tracker % iStep + 1
 
-      time_tracker % elapsed_sec = time_tracker % elapsed_sec + delta_utime
-      time_tracker % utime = time_tracker % utime + delta_utime
+    delta_day    = INT(delta_utime/86400.0_prec)
+    delta_hour   = INT((delta_utime-REAL(delta_day,prec)*24.0_prec)/3600.0_prec)
+    delta_minute = INT((delta_utime-REAL(delta_hour,prec)*3600.0_prec-REAL(delta_day,prec)*86400.0_prec)/60.0_prec)
 
-      delta_day    = INT(delta_utime/86400.0_prec)
-      delta_hour   = INT((delta_utime-REAL(delta_day,prec)*24.0_prec)/3600.0_prec)
-      delta_minute = INT((delta_utime-REAL(delta_hour,prec)*3600.0_prec-REAL(delta_day,prec)*86400.0_prec)/60.0_prec)
+    time_tracker % day_number = time_tracker % day_number + delta_day
+    time_tracker % hour       = time_tracker % hour + delta_hour
+    time_tracker % minute     = time_tracker % minute + delta_minute
 
-      time_tracker % day_number = time_tracker % day_number + delta_day
-      time_tracker % hour       = time_tracker % hour + delta_hour
-      time_tracker % minute     = time_tracker % minute + delta_minute
+    IF( time_tracker % minute >= 60 )THEN
 
-      IF( time_tracker % minute >= 60 )THEN
+       additional_hours      = time_tracker % minute/60
+       time_tracker % minute = time_tracker % minute - additional_hours*60
+       time_tracker % hour   = time_tracker % hour + additional_hours
 
-        additional_hours      = time_tracker % minute/60
-        time_tracker % minute = time_tracker % minute - additional_hours*60
-        time_tracker % hour   = time_tracker % hour + additional_hours
-
-      ENDIF
+    ENDIF
 
 
-      IF( time_tracker % hour >= 24 )THEN
+    IF( time_tracker % hour >= 24 )THEN
+       
+       additional_days = time_tracker % hour/24
+       time_tracker % hour = time_tracker % hour - additional_days*24
+       time_tracker % day_number  = time_tracker % day_number + additional_days
+       time_tracker % utime = time_tracker % utime - 86400.0_prec
 
-        additional_days = time_tracker % hour/24
-        time_tracker % hour = time_tracker % hour - additional_days*24
-        time_tracker % day_number  = time_tracker % day_number + additional_days
-        time_tracker % utime = time_tracker % utime - 86400.0_prec
+    ENDIF
 
-      ENDIF
+    CALL time_tracker % Calculate_YearMonthDay( )
+    time_tracker % day_of_year = time_tracker % Calculate_Day_Difference( time_tracker % year, 1, 1 ) + 1
 
-      CALL time_tracker % Calculate_YearMonthDay( )
-      time_tracker % day_of_year = time_tracker % Calculate_Day_Difference( time_tracker % year, 1, 1 ) + 1
-
+    call convert_ymdhms_to_unix( &
+         time_tracker % year, &
+         time_tracker % month, &
+         time_tracker % day, &
+         time_tracker % hour, &
+         time_tracker % minute, &
+         time_tracker % second, &
+         unixtime)
+    time_tracker % unixCurrentTime = unixtime
+    
   END SUBROUTINE Increment_IPE_Time
 
   SUBROUTINE Calculate_Hour_and_Minute_IPE_Time( time_tracker )
@@ -260,14 +353,13 @@ CONTAINS
     CLASS( IPE_Time ), INTENT(inout) :: time_tracker
     CHARACTER(12), INTENT(in)        :: timestamp
 
-      READ( timestamp, '(I4,I2.2,I2.2,I2.2,I2.2)' ) time_tracker % year, &
-                                                    time_tracker % month, &
-                                                    time_tracker % day, &
-                                                    time_tracker % hour, &
-                                                    time_tracker % minute
-
-
-
+    READ( timestamp, '(I4,I2.2,I2.2,I2.2,I2.2)' ) &
+         time_tracker % year, &
+         time_tracker % month, &
+         time_tracker % day, &
+         time_tracker % hour, &
+         time_tracker % minute
+    
   END SUBROUTINE Time_From_DateStamp_IPE_Time
 
   SUBROUTINE Calculate_DayNumber_IPE_Time( time_tracker )
