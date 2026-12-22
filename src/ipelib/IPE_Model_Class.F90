@@ -47,9 +47,13 @@ MODULE IPE_Model_Class
      PROCEDURE :: Initialize => Initialize_IPE_Model
      PROCEDURE :: WriteStates => Write_IPE_State
      PROCEDURE :: Write2d => Write_IPE_2d
-     PROCEDURE :: WriteLogfile => Write_IPE_Logfile
      PROCEDURE :: Read => Read_IPE_State
 
+     ! logfile subroutines:
+     PROCEDURE :: WriteLogfile => Write_IPE_Logfile
+     PROCEDURE :: OpenLogfile => open_IPE_Logfile
+     PROCEDURE :: CloseLogfile => close_IPE_Logfile
+     
   END TYPE IPE_Model
 
   INTEGER, PARAMETER :: num_ion_densities = 9
@@ -96,6 +100,8 @@ MODULE IPE_Model_Class
        "neutral_geographic_velocity2", &
        "neutral_geographic_velocity3"  &
        /)
+
+  integer :: iLogFileUnit_ = 79
 
 CONTAINS
 
@@ -201,6 +207,8 @@ CONTAINS
     IF ( ipe_error_check( localrc, msg="Failed to initialize plasma", &
          line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
 
+    call ipe % openLogFile(localrc)
+    
   END SUBROUTINE Build_IPE_Model
 
   ! -------------------------------------------------------------------------
@@ -233,6 +241,8 @@ CONTAINS
     IF ( ipe_error_check( localrc, msg="Failed to shutdown electrodynamics", &
          line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
 
+    call ipe % closeLogFile(localrc)
+    
     CALL ipe % io % Shutdown( )
 
     CALL ipe % mpi_layer % Finalize( )
@@ -725,34 +735,6 @@ CONTAINS
   ! -------------------------------------------------------------------------
   ! -------------------------------------------------------------------------
 
-   SUBROUTINE Write_IPE_Logfile( ipe, rc )
-
-    IMPLICIT NONE
-
-    CLASS( IPE_Model ), INTENT(inout) :: ipe
-    INTEGER, OPTIONAL,  INTENT(out)   :: rc
-
-    CHARACTER(215) :: filename
-    integer :: nLats
-    integer :: iLonStart, iLonEnd
-    real :: cpcp, potMin, potMax
-    real :: localvar
-
-    nLats = ipe % grid % NLP
-    iLonStart = ipe % mpi_layer % mp_low
-    iLonEnd = ipe % mpi_layer % mp_high
-    
-    potMin = minval(ipe % eldyn % electric_potential(1:nLats, iLonStart:iLonEnd, NORTH))
-    potMax = minval(ipe % eldyn % electric_potential(1:nLats, iLonStart:iLonEnd, NORTH))
-    cpcp = potMax - potMin
-    write(*,*) 'cpcp north : ', cpcp
-    
-   end subroutine Write_IPE_Logfile
-
-   
-  ! -------------------------------------------------------------------------
-  ! -------------------------------------------------------------------------
-
   SUBROUTINE Write_IPE_2d( ipe, rc )
 
     IMPLICIT NONE
@@ -1057,4 +1039,236 @@ CONTAINS
 
   END SUBROUTINE Write_IPE_State
 
+  ! -------------------------------------------------------------------------
+  ! All of these functions below this are for writing log files
+  ! -------------------------------------------------------------------------
+
+
+  ! -------------------------------------------------------------------------
+  ! -------------------------------------------------------------------------
+
+   subroutine get_max_across_processors(mpi_layer, value, iError)
+
+     implicit none
+
+     type( IPE_MPI_Layer ), intent(in) :: mpi_layer
+     real(prec), intent(inout) :: value
+     integer, intent(out) :: iError
+     real(prec), dimension(1) :: localValue, receiveValue
+
+     localValue(1) = value
+     iError = 0
+     CALL MPI_ALLREDUCE( &
+          localValue, &
+          receiveValue, &
+          1, &
+          mpi_layer % mpi_prec, &
+          MPI_MAX, &
+          mpi_layer % mpi_communicator, &
+          iError )
+     value = receiveValue(1)
+   end subroutine get_max_across_processors
+      
+  ! -------------------------------------------------------------------------
+  ! -------------------------------------------------------------------------
+
+   subroutine get_min_across_processors(mpi_layer, value, iError)
+
+     implicit none
+     
+     type( IPE_MPI_Layer ), intent(in) :: mpi_layer
+     real(prec), intent(inout) :: value
+     integer, intent(out) :: iError
+     real(prec), dimension(1) :: localValue, receiveValue
+
+     localValue(1) = value
+     iError = 0
+     CALL MPI_ALLREDUCE( &
+          localValue, &
+          receiveValue, &
+          1, &
+          mpi_layer % mpi_prec, &
+          MPI_MIN, &
+          mpi_layer % mpi_communicator, &
+          iError )
+     value = receiveValue(1)
+
+   end subroutine get_min_across_processors
+      
+  ! -------------------------------------------------------------------------
+  ! -------------------------------------------------------------------------
+
+   subroutine get_sum_across_processors(mpi_layer, value, iError)
+
+     implicit none
+     
+     type( IPE_MPI_Layer ), intent(in) :: mpi_layer
+     real(prec), intent(inout) :: value
+     integer, intent(out) :: iError
+     real(prec), dimension(1) :: localValue, receiveValue
+
+     localValue(1) = value
+     iError = 0
+     CALL MPI_ALLREDUCE( &
+          localValue, &
+          receiveValue, &
+          1, &
+          mpi_layer % mpi_prec, &
+          MPI_SUM, &
+          mpi_layer % mpi_communicator, &
+          iError )
+     value = receiveValue(1)
+
+   end subroutine get_sum_across_processors
+      
+  ! -------------------------------------------------------------------------
+  ! -------------------------------------------------------------------------
+
+   subroutine open_IPE_logfile( ipe, rc)
+
+     IMPLICIT NONE
+
+     CLASS( IPE_Model ), INTENT(inout) :: ipe
+     INTEGER, OPTIONAL,  INTENT(out)   :: rc
+     CHARACTER(215) :: filename
+
+     filename = &
+          'ipelog_' // &
+          ipe % time_tracker % DateStamp ( ) // &
+          '.txt'
+
+     if (ipe % mpi_layer % rank_id == 0 ) then
+        write(*,*) '-> Writing output file : '//TRIM(filename)
+
+        open(unit = iLogFileUnit_, file = trim(filename), status = 'replace')
+        write(iLogFileUnit_, '(a)') ""
+        write(iLogFileUnit_, '(a)') "IPE log file"
+        write(iLogFileUnit_, '(a)') ""
+        write(iLogFileUnit_, '(a)') "#START"
+        write(iLogFileUnit_, '(a)') &
+             "   iStep yyyy mm dd HH MM SS  ms      dt" // &
+             "     min(e-)    mean(e-)     max(e-)" // &
+             "   min(Ti)  mean(Ti)   max(Ti)" // &
+             "     CPCPn     CPCPs"
+     endif
+     
+   end subroutine open_IPE_logfile
+   
+  ! -------------------------------------------------------------------------
+  ! -------------------------------------------------------------------------
+
+   subroutine close_IPE_logfile( ipe, rc)
+
+     IMPLICIT NONE
+
+     CLASS( IPE_Model ), INTENT(inout) :: ipe
+     INTEGER, OPTIONAL,  INTENT(out)   :: rc
+
+     if (ipe % mpi_layer % rank_id.eq.0) &
+          close(iLogFileUnit_)
+     
+   end subroutine close_IPE_logfile
+   
+  ! -------------------------------------------------------------------------
+  ! -------------------------------------------------------------------------
+
+   SUBROUTINE Write_IPE_Logfile( ipe, rc )
+
+     IMPLICIT NONE
+
+     CLASS( IPE_Model ), INTENT(inout) :: ipe
+     INTEGER, OPTIONAL,  INTENT(out)   :: rc
+
+     CHARACTER(215) :: filename
+     integer :: nLats
+     integer :: iLonStart, iLonEnd
+     real(prec) :: cpcpN, cpcpS, potMin, potMax
+     real(prec) :: minDen, maxDen, meanDen, eDen
+     real(prec) :: minTemp, maxTemp, meanTemp, iTemp
+     integer :: nPts, iLon, iLat, iAlt
+     real(prec) :: nPtsReal
+     integer :: iSecond, iMsecond
+     real(prec) :: dt
+
+     nLats = ipe % grid % NLP
+     iLonStart = ipe % mpi_layer % mp_low
+     iLonEnd = ipe % mpi_layer % mp_high
+    
+     potMin = minval(ipe % eldyn % electric_potential(1:nLats, iLonStart:iLonEnd, NORTH))
+     potMax = maxval(ipe % eldyn % electric_potential(1:nLats, iLonStart:iLonEnd, NORTH))
+     call get_min_across_processors(ipe % mpi_layer, potMin, iError)
+     call get_max_across_processors(ipe % mpi_layer, potMax, iError)
+     cpcpN = (potMax - potMin)/1000.0
+        
+     potMin = minval(ipe % eldyn % electric_potential(1:nLats, iLonStart:iLonEnd, South))
+     potMax = maxval(ipe % eldyn % electric_potential(1:nLats, iLonStart:iLonEnd, South))
+     call get_min_across_processors(ipe % mpi_layer, potMin, iError)
+     call get_max_across_processors(ipe % mpi_layer, potMax, iError)
+     cpcpS = (potMax - potMin)/1000.0
+    
+     nPts = 0
+     minDen = 1e32
+     maxDen = -1e32
+     meanDen = 0.0
+     minTemp = 1e32
+     maxTemp = -1e32
+     meanTemp = 0.0
+     DO iLon = iLonStart, iLonEnd
+        DO iLat = 1, nLats
+           DO iAlt = 1, ipe % grid % flux_tube_max(iLat)
+              eDen = ipe % plasma % electron_density(iAlt, iLat, iLon)
+              if (eDen > maxDen) maxDen = eDen
+              if (eDen < minDen) minDen = eDen
+              meanDen = meanDen + eDen
+              iTemp = ipe % plasma % ion_temperature(iAlt, iLat, iLon)
+              if (iTemp > maxTemp) maxTemp = iTemp
+              if (iTemp < minTemp) minTemp = iTemp
+              meanTemp = meanTemp + iTemp
+              nPts = nPts + 1
+           enddo
+        enddo
+     enddo
+     call get_min_across_processors(ipe % mpi_layer, minDen, iError)
+     call get_min_across_processors(ipe % mpi_layer, minTemp, iError)
+     call get_max_across_processors(ipe % mpi_layer, maxDen, iError)
+     call get_max_across_processors(ipe % mpi_layer, maxTemp, iError)
+     nPtsReal = nPts
+     call get_sum_across_processors(ipe % mpi_layer, meanDen, iError)
+     call get_sum_across_processors(ipe % mpi_layer, meanTemp, iError)
+     call get_sum_across_processors(ipe % mpi_layer, nPtsReal, iError)
+     meanDen = meanDen / nPtsReal
+     meanTemp = meanTemp / nPtsReal
+     
+     if (ipe % mpi_layer % rank_id.eq.0) then
+        
+        ! Format: (i8,i5,5i3,i4,f8.3,26f10.3)
+        !   i8        — iStep
+        !   i5,5i3,i4 — yyyy mm dd HH MM SS ms (SS and ms = 0)
+        !   f8.3      — dt
+        !   3e10.4    — min/max/mean e-density (/m3)
+        !   3f10.3    — min/max/mean temperature (K)
+     
+        iSecond = 0
+        iMsecond = 0
+        dt = ipe % parameters % time_step
+     
+        write(iLogFileUnit_, "(i8,i5,5i3,i4,f8.2,1p,3e12.4,0p,3f10.2,2f10.2)") &
+             ipe % time_tracker % iStep, &
+             ipe % time_tracker % year, &
+             ipe % time_tracker % month, &
+             ipe % time_tracker % day, &
+             ipe % time_tracker % hour, &
+             ipe % time_tracker % minute, &
+             iSecond, iMsecond, &
+             dt, &
+             minDen, meanDen, maxDen, &
+             minTemp, meanTemp, maxTemp, &
+             cpcpN, cpcpS
+        flush(iLogFileUnit_)
+        
+     endif
+     
+   end subroutine Write_IPE_Logfile
+
+  
 END MODULE IPE_Model_Class
