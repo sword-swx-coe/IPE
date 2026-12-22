@@ -47,6 +47,7 @@ MODULE IPE_Model_Class
      PROCEDURE :: Initialize => Initialize_IPE_Model
      PROCEDURE :: WriteStates => Write_IPE_State
      PROCEDURE :: Write2d => Write_IPE_2d
+     PROCEDURE :: WriteLogfile => Write_IPE_Logfile
      PROCEDURE :: Read => Read_IPE_State
 
   END TYPE IPE_Model
@@ -255,13 +256,9 @@ CONTAINS
     IF ( PRESENT( rc ) ) rc = IPE_SUCCESS
 
     IF ( PRESENT( t0 ) .AND. PRESENT(t1) ) THEN
-
        nSteps = INT((t1-t0)/ipe % parameters % time_step)
-
     ELSE
-
        nSteps = 1
-
     ENDIF
 
     DO i = 1, nSteps
@@ -323,6 +320,9 @@ CONTAINS
             rc = localrc )
        IF ( ipe_error_check( localrc, msg="Failed to update plasma", &
             line=__LINE__, file=__FILE__, rc=rc ) ) RETURN
+
+       ! Write a logfile to keep track of some large-scale quantities:
+       call ipe % WriteLogfile( rc )
 
        ! Update the timer
        CALL ipe % time_tracker % Increment( ipe % parameters % time_step )
@@ -722,6 +722,34 @@ CONTAINS
    END SUBROUTINE Warm_Start_Initialize !(ipe, filename, rc)  
 
 
+  ! -------------------------------------------------------------------------
+  ! -------------------------------------------------------------------------
+
+   SUBROUTINE Write_IPE_Logfile( ipe, rc )
+
+    IMPLICIT NONE
+
+    CLASS( IPE_Model ), INTENT(inout) :: ipe
+    INTEGER, OPTIONAL,  INTENT(out)   :: rc
+
+    CHARACTER(215) :: filename
+    integer :: nLats
+    integer :: iLonStart, iLonEnd
+    real :: cpcp, potMin, potMax
+    real :: localvar
+
+    nLats = ipe % grid % NLP
+    iLonStart = ipe % mpi_layer % mp_low
+    iLonEnd = ipe % mpi_layer % mp_high
+    
+    potMin = minval(ipe % eldyn % electric_potential(1:nLats, iLonStart:iLonEnd, NORTH))
+    potMax = minval(ipe % eldyn % electric_potential(1:nLats, iLonStart:iLonEnd, NORTH))
+    cpcp = potMax - potMin
+    write(*,*) 'cpcp north : ', cpcp
+    
+   end subroutine Write_IPE_Logfile
+
+   
   ! -------------------------------------------------------------------------
   ! -------------------------------------------------------------------------
 
