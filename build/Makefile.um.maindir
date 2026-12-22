@@ -1,6 +1,8 @@
 
 include build/Makefile.dirs
 
+GRIDFILE=/data/aaronbuk/IPE_INSTALL/DATA/IPE_Grid.nc
+
 default: IPE
 
 IPE:
@@ -75,7 +77,14 @@ rundir:
 	@mkdir -p ${RUNDIR}
 	@mkdir -p ${RUNDIR}/UA
 	cd ${RUNDIR}; ln -s ${BINDIR}/ipe.exe .
-	cd ${RUNDIR}; cp ${DATADIR}/IPE.inp .
-	cd ${RUNDIR}; ln -s ${GRIDFILE} .
 	cd ${RUNDIR}/UA; mkdir -p output dataIn sphereOutput
 	cd ${RUNDIR}/UA/dataIn; ln -s ${DATADIR}/* .
+	cd ${RUNDIR}; cp ${DATADIR}/IPE.inp.Start .
+	cd ${RUNDIR}; cp ${DATADIR}/IPE.inp.Restart .
+	cd ${RUNDIR}; ln -s IPE.inp.Start IPE.inp
+	cd ${RUNDIR}; ln -s ${GRIDFILE} .
+	cd ${RUNDIR}; ln -s ${MILEDIR}/data/ext ./extIE
+	cd ${RUNDIR}; cp ${DATADIR}/imf20130314.dat .
+	cd ${RUNDIR}; cp ${DATADIR}/sme20130314.dat .
+	cd ${RUNDIR}; cp ${DATADIR}/ipe_20130314.txt .
+	
