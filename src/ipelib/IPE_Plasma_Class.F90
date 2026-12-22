@@ -20,11 +20,11 @@ MODULE IPE_Plasma_Class
      INTEGER :: nFluxTube, NLP, NMP
      INTEGER :: mp_low, mp_high, mp_halo
 
-     REAL(prec) :: HPn, HPs, CPCP
+     REAL(prec) :: HPn, HPs, CPCP, cpcpN, cpcpS
 
-    REAL(prec), POINTER     :: ion_densities(:,:,:,:)
-    REAL(prec), ALLOCATABLE :: ion_velocities(:,:,:,:)
-    REAL(prec), POINTER     :: ion_temperature(:,:,:)
+     REAL(prec), POINTER     :: ion_densities(:,:,:,:)
+     REAL(prec), ALLOCATABLE :: ion_velocities(:,:,:,:)
+     REAL(prec), POINTER     :: ion_temperature(:,:,:)
 
     REAL(prec), POINTER     :: electron_density(:,:,:)
     REAL(prec), ALLOCATABLE :: electron_density2(:,:,:)
