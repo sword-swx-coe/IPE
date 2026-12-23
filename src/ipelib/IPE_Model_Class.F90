@@ -53,7 +53,7 @@ MODULE IPE_Model_Class
      PROCEDURE :: WriteLogfile => Write_IPE_Logfile
      PROCEDURE :: OpenLogfile => open_IPE_Logfile
      PROCEDURE :: CloseLogfile => close_IPE_Logfile
-     
+
   END TYPE IPE_Model
 
   INTEGER, PARAMETER :: num_ion_densities = 9
@@ -99,6 +99,14 @@ MODULE IPE_Model_Class
        "neutral_geographic_velocity1", &
        "neutral_geographic_velocity2", &
        "neutral_geographic_velocity3"  &
+       /)
+
+  INTEGER, PARAMETER :: nCoords = 3
+  CHARACTER(LEN=*), DIMENSION(nCoords), PARAMETER :: exb_geo = &
+       (/ &
+       "ExB_geographic_velocity_e", &
+       "ExB_geographic_velocity_n", &
+       "ExB_geographic_velocity_v"  &
        /)
 
   integer :: iLogFileUnit_ = 79
@@ -848,7 +856,7 @@ CONTAINS
     ! Local
     CHARACTER(215)  :: filename
     INTEGER, PARAMETER :: num_groups = 1
-    CHARACTER(LEN=*), DIMENSION(num_groups),   PARAMETER :: groups = (/ "apex" /)
+    CHARACTER(LEN=*), DIMENSION(num_groups), PARAMETER :: groups = (/"apex"/)
 
     !INTEGER, PARAMETER :: num_ion_densities = 9
     !CHARACTER(LEN=*), DIMENSION(num_ion_densities), PARAMETER :: ion_densities = &
@@ -898,6 +906,8 @@ CONTAINS
     INTEGER :: item
     CHARACTER(LEN=28) :: dset_name
 
+    integer :: nAlts, nLats, nMltsTotal, iMltLow, iMltHigh
+    
     ! Begin
 
     IF ( PRESENT( rc ) ) rc = IPE_FAILURE
@@ -910,130 +920,143 @@ CONTAINS
       write(*,*) '-> Writing output file : '//TRIM(filename)
     ENDIF
 
+    nAlts = ipe % grid % nFluxtube
+    nLats = ipe % grid % NLP
+    nMltsTotal = ipe % grid % NMP
+    iMltLow = ipe % mpi_layer % mp_low
+    iMltHigh = ipe % mpi_layer % mp_high
+    
     ! Create HDF5 input file
     CALL ipe % io % open(filename, "c")
     IF (ipe % io % err % check(msg="Unable to open file "//filename, &
       file=__FILE__, line=__LINE__)) RETURN
-
+     
     ! Setup common data decomposition for datasets
-    CALL ipe % io % domain( (/ ipe % grid % nFluxtube, ipe % grid % NLP, ipe % grid % NMP /), &
-      (/ 1, 1, ipe % mpi_layer % mp_low /), &
-      (/ ipe % grid % nFluxtube, ipe % grid % NLP, ipe % mpi_layer % mp_high - ipe % mpi_layer % mp_low + 1 /) )
+    CALL ipe % io % domain( (/ nAlts, nLats, nMltsTotal /), &
+      (/ 1, 1, iMltLow /), &
+      (/ nAlts, nLats, iMltHigh - iMltLow + 1 /) )
     IF (ipe % io % err % check(msg="Failed to setup I/O data decomposition", &
       file=__FILE__, line=__LINE__)) RETURN
 
     ! Write individual datasets
     ! -- Ion densities
     DO item = 1, num_ion_densities
-      CALL ipe % io % write(ion_densities(item), &
-        ipe % plasma % ion_densities(item,:,:,       &
-        ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-      IF (ipe % io % err % check(msg="Unable to write dataset "//ion_densities(item), &
-        file=__FILE__, line=__LINE__)) RETURN
+       CALL ipe % io % write(ion_densities(item), &
+            ipe % plasma % ion_densities(item, :, :, iMltLow:iMltHigh))
+       IF (ipe % io % err % check( &
+            msg = "Unable to write dataset " // ion_densities(item), &
+            file=__FILE__, line=__LINE__)) RETURN
     END DO
     ! -- Ion velocities
     DO item = 1, num_ion_velocities
-      CALL ipe % io % write(ion_velocities(item), &
-        ipe % plasma % ion_velocities(item,:,:,        &
-        ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-      IF (ipe % io % err % check(msg="Unable to write dataset "//ion_velocities(item), &
-        file=__FILE__, line=__LINE__)) RETURN
+       CALL ipe % io % write(ion_velocities(item), &
+            ipe % plasma % ion_velocities(item, :, :, iMltLow:iMltHigh))
+       IF (ipe % io % err % check( &
+            msg="Unable to write dataset " // ion_velocities(item), &
+            file=__FILE__, line=__LINE__)) RETURN
     END DO
+
+    ! -- ExB drift in geographic coordinates
+    do item = 1, nCoords
+       CALL ipe % io % write(exb_geo(item), &
+            ipe % eldyn % v_ExB_geographic(item,:,:, iMltLow:iMltHigh))
+    enddo
+    
     ! -- Plasma temperatures
     DO item = 1, num_plasma_datasets
-      SELECT CASE (item)
-      CASE (1)
-        CALL ipe % io % write(plasma_datasets(item), &
-          ipe % plasma % ion_temperature(:,:,            &
-          ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-        IF (ipe % io % err % check(msg="Unable to write dataset "//plasma_datasets(item), &
-          file=__FILE__, line=__LINE__)) RETURN
-      CASE (2)
-        CALL ipe % io % write(plasma_datasets(item), &
-          ipe % plasma % electron_temperature(:,:,            &
-          ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-        IF (ipe % io % err % check(msg="Unable to write dataset "//plasma_datasets(item), &
-          file=__FILE__, line=__LINE__)) RETURN
-      END SELECT
+       SELECT CASE (item)
+       CASE (1)
+          CALL ipe % io % write(plasma_datasets(item), &
+               ipe % plasma % ion_temperature(:, :, iMltLow:iMltHigh))
+          IF (ipe % io % err % check( &
+               msg = "Unable to write dataset " // plasma_datasets(item), &
+               file=__FILE__, line=__LINE__)) RETURN
+       CASE (2)
+          CALL ipe % io % write(plasma_datasets(item), &
+               ipe % plasma % electron_temperature(:,:, iMltLow:iMltHigh))
+          IF (ipe % io % err % check( &
+               msg = "Unable to write dataset " // plasma_datasets(item), &
+               file=__FILE__, line=__LINE__)) RETURN
+       END SELECT
     END DO
 
-    ! -- Read neutral datasets if requested
-    IF( ipe % parameters % write_apex_neutrals )THEN
+    ! -- Write neutral datasets if requested
+    IF (ipe % parameters % write_apex_neutrals) THEN
 
-      dset_name = "o_density"
-      CALL ipe % io % write(dset_name, &
-        ipe % neutrals % oxygen(:,:,        &
-        ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-      IF (ipe % io % err % check(msg="Unable to write dataset "//dset_name, &
-        file=__FILE__, line=__LINE__)) RETURN
+       dset_name = "o_density"
+       CALL ipe % io % write(dset_name, &
+            ipe % neutrals % oxygen(:, :, iMltLow:iMltHigh))
+       IF (ipe % io % err % check( &
+            msg="Unable to write dataset "//dset_name, &
+            file=__FILE__, line=__LINE__)) RETURN
 
-      dset_name = "h_density"
-      CALL ipe % io % write(dset_name, &
-        ipe % neutrals % hydrogen(:,:,      &
-        ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-      IF (ipe % io % err % check(msg="Unable to write dataset "//dset_name, &
-        file=__FILE__, line=__LINE__)) RETURN
+       dset_name = "h_density"
+       CALL ipe % io % write(dset_name, &
+            ipe % neutrals % hydrogen(:, :, iMltLow:iMltHigh))
+       IF (ipe % io % err % check( &
+            msg="Unable to write dataset "//dset_name, &
+            file=__FILE__, line=__LINE__)) RETURN
 
-      dset_name = "he_density"
-      CALL ipe % io % write(dset_name, &
-        ipe % neutrals % helium(:,:,        &
-        ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-      IF (ipe % io % err % check(msg="Unable to write dataset "//dset_name, &
-        file=__FILE__, line=__LINE__)) RETURN
+       dset_name = "he_density"
+       CALL ipe % io % write(dset_name, &
+            ipe % neutrals % helium(:, :, iMltLow:iMltHigh))
+       IF (ipe % io % err % check( &
+            msg="Unable to write dataset "//dset_name, &
+            file=__FILE__, line=__LINE__)) RETURN
 
-      dset_name = "n_density"
-      CALL ipe % io % write(dset_name, &
-        ipe % neutrals % nitrogen(:,:,      &
-        ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-      IF (ipe % io % err % check(msg="Unable to write dataset "//dset_name, &
-        file=__FILE__, line=__LINE__)) RETURN
+       dset_name = "n_density"
+       CALL ipe % io % write(dset_name, &
+            ipe % neutrals % nitrogen(:, :, iMltLow:iMltHigh))
+       IF (ipe % io % err % check( &
+            msg="Unable to write dataset "//dset_name, &
+            file=__FILE__, line=__LINE__)) RETURN
 
-      dset_name = "o2_density"
-      CALL ipe % io % write(dset_name,    &
-        ipe % neutrals % molecular_oxygen(:,:, &
-        ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-      IF (ipe % io % err % check(msg="Unable to write dataset "//dset_name, &
-        file=__FILE__, line=__LINE__)) RETURN
+       dset_name = "o2_density"
+       CALL ipe % io % write(dset_name,    &
+            ipe % neutrals % molecular_oxygen(:, :, iMltLow:iMltHigh))
+       IF (ipe % io % err % check( &
+            msg="Unable to write dataset "//dset_name, &
+            file=__FILE__, line=__LINE__)) RETURN
 
-      dset_name = "n2_density"
-      CALL ipe % io % write(dset_name,      &
-        ipe % neutrals % molecular_nitrogen(:,:, &
-        ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-      IF (ipe % io % err % check(msg="Unable to write dataset "//dset_name, &
-        file=__FILE__, line=__LINE__)) RETURN
+       dset_name = "n2_density"
+       CALL ipe % io % write(dset_name,      &
+            ipe % neutrals % molecular_nitrogen(:, :, iMltLow:iMltHigh))
+       IF (ipe % io % err % check( &
+            msg="Unable to write dataset "//dset_name, &
+            file=__FILE__, line=__LINE__)) RETURN
 
-      dset_name = "neutral_temperature"
-      CALL ipe % io % write(dset_name, &
-        ipe % neutrals % temperature(:,:,   &
-        ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-      IF (ipe % io % err % check(msg="Unable to write dataset "//dset_name, &
-        file=__FILE__, line=__LINE__)) RETURN
+       dset_name = "neutral_temperature"
+       CALL ipe % io % write(dset_name, &
+            ipe % neutrals % temperature(:, :, iMltLow:iMltHigh))
+       IF (ipe % io % err % check( &
+            msg="Unable to write dataset "//dset_name, &
+            file=__FILE__, line=__LINE__)) RETURN
 
-      ! Read neutral velocities on apex grid
-      DO item = 1, num_apex_velocities
-        CALL ipe % io % write(apex_velocities(item), &
-          ipe % neutrals % velocity_apex(item,:,:,         &
-          ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-        IF (ipe % io % err % check(msg="Unable to write dataset "//apex_velocities(item), &
-          file=__FILE__, line=__LINE__)) RETURN
-      END DO
+       ! Write neutral velocities on apex grid
+       DO item = 1, num_apex_velocities
+          CALL ipe % io % write(apex_velocities(item), &
+               ipe % neutrals % velocity_apex(item, :, :, iMltLow:iMltHigh))
+          IF (ipe % io % err % check( &
+               msg="Unable to write dataset "//apex_velocities(item), &
+               file=__FILE__, line=__LINE__)) RETURN
+       END DO
     END IF
 
-    ! Read neutral velocities on geographic grid, if requested
+    ! Write neutral velocities on geographic grid, if requested
     IF( ipe % parameters % write_geographic_neutrals )THEN
-      DO item = 1, num_geo_datasets
-        CALL ipe % io % write(geo_datasets(item), &
-          ipe % neutrals % velocity_geographic(item,:,:, &
-          ipe % mpi_layer % mp_low:ipe % mpi_layer % mp_high))
-        IF (ipe % io % err % check(msg="Unable to write dataset "//geo_datasets(item), &
-          file=__FILE__, line=__LINE__)) RETURN
-      END DO
+       DO item = 1, num_geo_datasets
+          CALL ipe % io % write(geo_datasets(item), &
+               ipe % neutrals % velocity_geographic(item, :, :, iMltLow:iMltHigh))
+          IF (ipe % io % err % check( &
+               msg="Unable to write dataset "//geo_datasets(item), &
+               file=__FILE__, line=__LINE__)) RETURN
+       END DO
     END IF
 
     ! Close HDF5 file
     CALL ipe % io % close()
     IF (ipe % io % err % check(msg="Unable to close file "//filename, &
-      file=__FILE__, line=__LINE__)) RETURN
+         file=__FILE__, line=__LINE__)) RETURN
 
     IF ( PRESENT( rc ) ) rc = IPE_SUCCESS
 
