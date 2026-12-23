@@ -125,6 +125,7 @@ class Neutral:
   def __init__(self, filename, nlp, nmp, nfluxtube):
     self.velocity_apex = np.zeros( (3, nmp, nlp, nfluxtube) )
     self.velocity_geo  = np.zeros( (3, nmp, nlp, nfluxtube) )
+    self.ExB_geo  = np.zeros( (3, nmp, nlp, nfluxtube) )
 
     f = Dataset(filename)
 
@@ -139,9 +140,17 @@ class Neutral:
     self.velocity_apex[1]    = f.variables['neutral_apex2_velocity'][:]
     self.velocity_apex[2]    = f.variables['neutral_apex3_velocity'][:]
     try:
-      self.velocity_geo[0]     = f.variables['neutral_geographic_velocity1'][:]
-      self.velocity_geo[1]     = f.variables['neutral_geographic_velocity2'][:]
-      self.velocity_geo[2]     = f.variables['neutral_geographic_velocity3'][:]
+      self.velocity_geo[0] = f.variables['neutral_geographic_velocity1'][:]
+      self.velocity_geo[1] = f.variables['neutral_geographic_velocity2'][:]
+      self.velocity_geo[2] = f.variables['neutral_geographic_velocity3'][:]
+    except:
+      pass
+    print('Attempting to read ExBgeo variables...')
+    try:
+      self.ExB_geo[0] = f.variables['ExB_geographic_velocity_e'][:]
+      self.ExB_geo[1] = f.variables['ExB_geographic_velocity_n'][:]
+      self.ExB_geo[2] = f.variables['ExB_geographic_velocity_v'][:]
+      print('  -> did it!')
     except:
       pass
 
@@ -161,9 +170,7 @@ class IPE:
 
       # Dimensions
       z_dim = o.createDimension('z',  self.grid.nheights_geo)
-
       y_dim = o.createDimension('lat',  self.grid.nlat_geo)
-
       x_dim = o.createDimension('lon', self.grid.nlon_geo)
 
       time_dim = o.createDimension('time', None)
@@ -197,97 +204,110 @@ class IPE:
       op_var.long_name = "O+ number density"
       op_var.units     = "m^{-3}"
       
-      hp_var   = o.createVariable('h_plus',               'f4', ('lon','lat','z'))
+      hp_var   = o.createVariable('h_plus', 'f4', ('lon','lat','z'))
       hp_var.long_name = "H+ number density"
       hp_var.units     = "m^{-3}"
 
-      hep_var  = o.createVariable('he_plus',              'f4', ('lon','lat','z'))
+      hep_var  = o.createVariable('he_plus', 'f4', ('lon','lat','z'))
       hep_var.long_name = "He+ number density"
       hep_var.units     = "m^{-3}"
 
-      np_var   = o.createVariable('n_plus',               'f4', ('lon','lat','z'))
+      np_var   = o.createVariable('n_plus', 'f4', ('lon','lat','z'))
       np_var.long_name = "N+ number density"
       np_var.units     = "m^{-3}"
 
-      nop_var  = o.createVariable('no_plus',              'f4', ('lon','lat','z'))
+      nop_var  = o.createVariable('no_plus', 'f4', ('lon','lat','z'))
       nop_var.long_name = "NO+ number density"
       nop_var.units     = "m^{-3}"
 
-      o2p_var  = o.createVariable('o2_plus',              'f4', ('lon','lat','z'))
+      o2p_var  = o.createVariable('o2_plus', 'f4', ('lon','lat','z'))
       o2p_var.long_name = "O2+ number density"
       o2p_var.units     = "m^{-3}"
 
-      n2p_var  = o.createVariable('n2_plus',              'f4', ('lon','lat','z'))
+      n2p_var  = o.createVariable('n2_plus', 'f4', ('lon','lat','z'))
       n2p_var.long_name = "N2+ number density"
       n2p_var.units     = "m^{-3}"
 
-      op2d_var = o.createVariable('o_plus_2d',            'f4', ('lon','lat','z'))
+      op2d_var = o.createVariable('o_plus_2d', 'f4', ('lon','lat','z'))
       op2d_var.long_name = "O+(2D) number density"
       op2d_var.units     = "m^{-3}"
 
-      op2p_var = o.createVariable('o_plus_2p',            'f4', ('lon','lat','z'))
+      op2p_var = o.createVariable('o_plus_2p', 'f4', ('lon','lat','z'))
       op2p_var.long_name = "O+(2P) number density"
       op2p_var.units     = "m^{-3}"
 
-      he_var   = o.createVariable('helium',               'f4', ('lon','lat','z'))
+      he_var   = o.createVariable('helium', 'f4', ('lon','lat','z'))
       he_var.long_name = "Neutral He density"
       he_var.units     = "kg m^{-3}"
 
-      o_var    = o.createVariable('oxygen',               'f4', ('lon','lat','z'))
+      o_var    = o.createVariable('oxygen', 'f4', ('lon','lat','z'))
       o_var.long_name = "Neutral O density"
       o_var.units     = "kg m^{-3}"
 
-      o2_var   = o.createVariable('molecular_oxygen',     'f4', ('lon','lat','z'))
+      o2_var   = o.createVariable('molecular_oxygen', 'f4', ('lon','lat','z'))
       o2_var.long_name = "Neutral O2 density"
       o2_var.units     = "kg m^{-3}"
 
-      n2_var   = o.createVariable('molecular_nitrogen',   'f4', ('lon','lat','z'))
+      n2_var   = o.createVariable('molecular_nitrogen', 'f4', ('lon','lat','z'))
       n2_var.long_name = "Neutral N2 density"
       n2_var.units     = "kg m^{-3}"
 
-      n_var    = o.createVariable('nitrogen',             'f4', ('lon','lat','z'))
+      n_var    = o.createVariable('nitrogen', 'f4', ('lon','lat','z'))
       n_var.long_name = "Neutral N density"
       n_var.units     = "kg m^{-3}"
 
-      h_var    = o.createVariable('hydrogen',             'f4', ('lon','lat','z'))
+      h_var    = o.createVariable('hydrogen', 'f4', ('lon','lat','z'))
       h_var.long_name = "Neutral H density"
       h_var.units     = "kg m^{-3}"
 
-      t_var    = o.createVariable('temperature',          'f4', ('lon','lat','z'))
+      t_var    = o.createVariable('temperature', 'f4', ('lon','lat','z'))
       t_var.long_name = "Neutral temperature"
       t_var.units     = "K"
 
-      ua_var    = o.createVariable('u_apex',               'f4', ('lon','lat','z'))
+      ua_var    = o.createVariable('u_apex', 'f4', ('lon','lat','z'))
       ua_var.long_name = "Apex1 Velocity"
       ua_var.units     = "m s^{-1}"
 
-      va_var    = o.createVariable('v_apex',               'f4', ('lon','lat','z'))
+      va_var    = o.createVariable('v_apex', 'f4', ('lon','lat','z'))
       va_var.long_name = "Apex2 Velocity"
       va_var.units     = "m s^{-1}"
 
-      wa_var    = o.createVariable('w_apex',               'f4', ('lon','lat','z'))
+      wa_var    = o.createVariable('w_apex', 'f4', ('lon','lat','z'))
       wa_var.long_name = "Apex3 Velocity"
       wa_var.units     = "m s^{-1}"
 
-      ug_var    = o.createVariable('u_geo',                'f4', ('lon','lat','z'))
+      ug_var    = o.createVariable('u_geo', 'f4', ('lon','lat','z'))
       ug_var.long_name = "Geographic Velocity1"
       ug_var.units     = "m s^{-1}"
 
-      vg_var    = o.createVariable('v_geo',                'f4', ('lon','lat','z'))
+      vg_var    = o.createVariable('v_geo', 'f4', ('lon','lat','z'))
       vg_var.long_name = "Geographic Velocity2"
       vg_var.units     = "m s^{-1}"
 
-      wg_var    = o.createVariable('w_geo',                'f4', ('lon','lat','z'))
+      wg_var = o.createVariable('w_geo', 'f4', ('lon','lat','z'))
       wg_var.long_name = "Geographic Velocity3"
-      wg_var.units     = "m s^{-1}"
+      wg_var.units = "m s^{-1}"
 
-      it_var   = o.createVariable('ion_temperature',      'f4', ('lon','lat','z'))
+      # Add ExB drifts in geographic Coordinates
+      ExBge_var = o.createVariable('ExB_geo_e', 'f4', ('lon','lat','z'))
+      ExBge_var.long_name = "ExB Geo North"
+      ExBge_var.units = "m s^{-1}"
+
+      ExBgn_var = o.createVariable('ExB_geo_n', 'f4', ('lon','lat','z'))
+      ExBgn_var.long_name = "ExB Geo East"
+      ExBgn_var.units = "m s^{-1}"
+
+      ExBgv_var = o.createVariable('ExB_geo_v', 'f4', ('lon','lat','z'))
+      ExBgv_var.long_name = "ExB Geo Vertical"
+      ExBgv_var.units = "m s^{-1}"
+
+      it_var = o.createVariable('ion_temperature', 'f4', ('lon','lat','z'))
       it_var.long_name = "Ion temperature"
-      it_var.units     = "K"
+      it_var.units = "K"
 
-      et_var   = o.createVariable('electron_temperature', 'f4', ('lon','lat','z'))
+      et_var = o.createVariable('electron_temperature', 'f4', ('lon','lat','z'))
       et_var.long_name = "Electron temperature"
-      et_var.units     = "K"
+      et_var.units = "K"
 
       nLons = len(self.grid.longitude_geo)
       nLats = len(self.grid.latitude_geo)
@@ -342,20 +362,28 @@ class IPE:
       electron = op + hp 
       e_var[:] = electron
 
-      he_var[:]   = self.grid.interpolate_to_geogrid(self.neutral.helium)
-      o_var[:]    = self.grid.interpolate_to_geogrid(self.neutral.oxygen)
-      o2_var[:]   = self.grid.interpolate_to_geogrid(self.neutral.molecular_oxygen)
-      n2_var[:]   = self.grid.interpolate_to_geogrid(self.neutral.molecular_nitrogen)
-      n_var[:]    = self.grid.interpolate_to_geogrid(self.neutral.nitrogen)
-      h_var[:]    = self.grid.interpolate_to_geogrid(self.neutral.hydrogen)
-      t_var[:]    = self.grid.interpolate_to_geogrid(self.neutral.neutral_temperature)
-      ua_var[:]   = self.grid.interpolate_to_geogrid(self.neutral.velocity_apex[0])
-      va_var[:]   = self.grid.interpolate_to_geogrid(self.neutral.velocity_apex[1])
-      wa_var[:]   = self.grid.interpolate_to_geogrid(self.neutral.velocity_apex[2])
+      he_var[:] = self.grid.interpolate_to_geogrid(self.neutral.helium)
+      o_var[:] = self.grid.interpolate_to_geogrid(self.neutral.oxygen)
+      o2_var[:] = self.grid.interpolate_to_geogrid(self.neutral.molecular_oxygen)
+      n2_var[:] = self.grid.interpolate_to_geogrid(self.neutral.molecular_nitrogen)
+      n_var[:] = self.grid.interpolate_to_geogrid(self.neutral.nitrogen)
+      h_var[:] = self.grid.interpolate_to_geogrid(self.neutral.hydrogen)
+      t_var[:] = self.grid.interpolate_to_geogrid(self.neutral.neutral_temperature)
+      ua_var[:] = self.grid.interpolate_to_geogrid(self.neutral.velocity_apex[0])
+      va_var[:] = self.grid.interpolate_to_geogrid(self.neutral.velocity_apex[1])
+      wa_var[:] = self.grid.interpolate_to_geogrid(self.neutral.velocity_apex[2])
       try:
-        ug_var[:]   = self.grid.interpolate_to_geogrid(self.neutral.velocity_geo[0])
-        vg_var[:]   = self.grid.interpolate_to_geogrid(self.neutral.velocity_geo[1])
-        wg_var[:]   = self.grid.interpolate_to_geogrid(self.neutral.velocity_geo[2])
+        ug_var[:] = self.grid.interpolate_to_geogrid(self.neutral.velocity_geo[0])
+        vg_var[:] = self.grid.interpolate_to_geogrid(self.neutral.velocity_geo[1])
+        wg_var[:] = self.grid.interpolate_to_geogrid(self.neutral.velocity_geo[2])
+      except:
+        pass
+      print('Attempting to fill ExBge/n/v vars...')
+      try:
+        ExBge_var[:] = self.grid.interpolate_to_geogrid(self.neutral.ExB_geo[0])
+        ExBgn_var[:] = self.grid.interpolate_to_geogrid(self.neutral.ExB_geo[1])
+        ExBgv_var[:] = self.grid.interpolate_to_geogrid(self.neutral.ExB_geo[2])
+        print('  -> did it!')
       except:
         pass
       it_var[:]   = self.grid.interpolate_to_geogrid(self.plasma.ion_temperature)
