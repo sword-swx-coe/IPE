@@ -49,7 +49,8 @@ MODULE IPE_Electrodynamics_Class
     REAL(prec), ALLOCATABLE :: hall_conductivity(:,:)
     REAL(prec), ALLOCATABLE :: pedersen_conductivity(:,:)
     REAL(prec), ALLOCATABLE :: b_parallel_conductivity(:,:)
-    REAL(prec), ALLOCATABLE :: neutral_apex_velocity(:,:,:) ! Components are apex directions
+    ! Components are apex directions:
+    REAL(prec), ALLOCATABLE :: neutral_apex_velocity(:,:,:) 
     LOGICAL, PRIVATE :: use_rim_potential = .FALSE.
     REAL(prec), PRIVATE :: rim_potential(kmlonp1,kmlat)
 
@@ -405,7 +406,7 @@ CONTAINS
           call get_index('swn', swn)
           call get_index('swt', temp)
           if (parameters % mile_verbose >= 1) &
-               write(*,*) ' -> Setting IMF By, Bz, Vx, N : ', &
+               write(*,*) '   -> Setting IMF By, Bz, Vx, N : ', &
                by, bz, swvel, swn
        else
           if (parameters % mile_verbose >= 0) &
@@ -420,7 +421,7 @@ CONTAINS
 #endif
 
     IF (mpi_layer % rank_id == 0) THEN
-       write(*,*) " --> IMF By, Bz, SWN ", by, bz, swn
+       write(*,*) "   --> IMF By, Bz, SWN ", by, bz, swn
     endif
 
     IF( dynamo_efield ) THEN
@@ -557,43 +558,59 @@ CONTAINS
     TYPE( IPE_Grid ), INTENT(in)                :: grid
     TYPE( IPE_MPI_Layer ), INTENT(in)  :: mpi_layer
     ! Local
-    INTEGER    :: mp, lp, i_90km, ihem
+    INTEGER :: mp, lp, i_90km, ihem, iMid
     REAL(prec) :: max_v_exb
     REAL(prec) :: v_boost_factor
 
     v_boost_factor = 1.0
-
+    
     DO mp = grid % mp_low, grid % mp_high
-      DO lp = 1, grid % NLP
-         ! Apex drift of each hemispheric leg from that leg's footpoint field.
-         ! apex_be3 is constant along the field line, so it serves both legs.
-         DO ihem = NORTH, SOUTH
-           eldyn % v_ExB_apex(1,lp,mp,ihem) = eldyn % electric_field(2,lp,mp,ihem)/grid % apex_be3(lp,mp)
-           eldyn % v_ExB_apex(2,lp,mp,ihem) = -eldyn % electric_field(1,lp,mp,ihem)/grid % apex_be3(lp,mp)
-         ENDDO
-         DO i_90km = 1, grid % flux_tube_max(lp)
-            ! Points 1..flux_tube_midpoint(lp) are the NH leg, the rest the SH leg
-            ihem = MERGE( NORTH, SOUTH, i_90km <= grid % flux_tube_midpoint(lp) )
+       DO lp = 1, grid % NLP
+          ! Apex drift of each hemispheric leg from that leg's footpoint field.
+          ! apex_be3 is constant along the field line, so it serves both legs.
+          DO ihem = NORTH, SOUTH
+             eldyn % v_ExB_apex(1,lp,mp,ihem) = &
+                  eldyn % electric_field(2,lp,mp,ihem)/grid % apex_be3(lp,mp)
+             eldyn % v_ExB_apex(2,lp,mp,ihem) = &
+                  -eldyn % electric_field(1,lp,mp,ihem)/grid % apex_be3(lp,mp)
+          ENDDO
 
-!         eldyn % v_ExB_apex(1,lp,mp) = v_boost_factor * (eldyn % electric_field(2,lp,mp)/grid % apex_be3(lp,mp))
-!         eldyn % v_ExB_apex(2,lp,mp) = v_boost_factor * (-eldyn % electric_field(1,lp,mp)/grid % apex_be3(lp,mp))
+          DO i_90km = 1, grid % flux_tube_max(lp)
 
-! TWFANG modify the equation and add i_90km (May 2019)
-! geographic eastward....
-            eldyn % v_exb_geographic(1,i_90km,lp,mp) = &
-                 (eldyn % v_ExB_apex(1,lp,mp,ihem) * grid % apex_e_vectors(1,1,i_90km,lp,mp)) &
-                 + (eldyn % v_ExB_apex(2,lp,mp,ihem) * grid % apex_e_vectors(1,2,i_90km,lp,mp))
-! geographic northward....
-            eldyn % v_exb_geographic(2,i_90km,lp,mp) = &
-                 (eldyn % v_ExB_apex(1,lp,mp,ihem) * grid % apex_e_vectors(2,1,i_90km,lp,mp)) &
-                 + (eldyn % v_ExB_apex(2,lp,mp,ihem) * grid % apex_e_vectors(2,2,i_90km,lp,mp))
-! geographic upwards....
-            eldyn % v_exb_geographic(3,i_90km,lp,mp) = &
-                 (eldyn % v_ExB_apex(1,lp,mp,ihem) * grid % apex_e_vectors(3,1,i_90km,lp,mp)) &
-                 + (eldyn % v_ExB_apex(2,lp,mp,ihem) * grid % apex_e_vectors(3,2,i_90km,lp,mp))
-        ENDDO
+             ! Points 1..flux_tube_midpoint(lp) are the NH leg,
+             !   the rest the SH leg
+             iMid = grid % flux_tube_midpoint(lp)
+             ihem = MERGE( NORTH, SOUTH, i_90km <= iMid )
 
-      ENDDO
+             ! eldyn % v_ExB_apex(1,lp,mp) =
+             ! v_boost_factor *
+             ! (eldyn % electric_field(2,lp,mp)/grid % apex_be3(lp,mp))
+             ! eldyn % v_ExB_apex(2,lp,mp) =
+             ! v_boost_factor *
+             ! (-eldyn % electric_field(1,lp,mp)/grid % apex_be3(lp,mp))
+
+             ! TWFANG modify the equation and add i_90km (May 2019)
+             ! geographic eastward....
+             eldyn % v_exb_geographic(1,i_90km,lp,mp) = &
+                  (eldyn % v_ExB_apex(1,lp,mp,ihem) * &
+                  grid % apex_e_vectors(1,1,i_90km,lp,mp)) &
+                  + (eldyn % v_ExB_apex(2,lp,mp,ihem) * &
+                  grid % apex_e_vectors(1,2,i_90km,lp,mp))
+             ! geographic northward....
+             eldyn % v_exb_geographic(2,i_90km,lp,mp) = &
+                  (eldyn % v_ExB_apex(1,lp,mp,ihem) * &
+                  grid % apex_e_vectors(2,1,i_90km,lp,mp)) &
+                  + (eldyn % v_ExB_apex(2,lp,mp,ihem) * &
+                  grid % apex_e_vectors(2,2,i_90km,lp,mp))
+             ! geographic upwards....
+             eldyn % v_exb_geographic(3,i_90km,lp,mp) = &
+                  (eldyn % v_ExB_apex(1,lp,mp,ihem) * &
+                  grid % apex_e_vectors(3,1,i_90km,lp,mp)) &
+                  + (eldyn % v_ExB_apex(2,lp,mp,ihem) * &
+                  grid % apex_e_vectors(3,2,i_90km,lp,mp))
+          ENDDO
+
+       ENDDO
 
     ENDDO
     max_v_exb = maxval(eldyn % v_ExB_apex)
