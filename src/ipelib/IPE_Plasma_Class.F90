@@ -345,7 +345,7 @@ CONTAINS
     INTEGER :: nflag_d(1 : plasma % NLP,plasma % mp_low : plasma % mp_high)
     REAL(prec) :: max_transport_convection_ratio_local
     REAL(prec) :: max_transport_convection_ratio
-    REAL(prec) :: transport_time_step2
+    REAL(prec) :: transport_time_step2, localVar
 #ifdef HAVE_MPI
     INTEGER :: mpiError
 #endif
@@ -445,6 +445,26 @@ CONTAINS
          plasma % HPs = sum( &
               area2d(:, grid % nlp + 1 : nLats) * &
               eflux2d(:, grid % nlp + 1 : nLats)/1000.0) / 1e9
+#ifdef HAVE_MPI
+    localVar = plasma % HPn
+    CALL MPI_ALLREDUCE( &
+         localVar, &
+         plasma % HPn, &
+         1, &
+         mpi_layer % mpi_prec, &
+         MPI_SUM, &
+         mpi_layer % mpi_communicator, &
+         iError )
+    localVar = plasma % HPs
+    CALL MPI_ALLREDUCE( &
+         localVar, &
+         plasma % HPs, &
+         1, &
+         mpi_layer % mpi_prec, &
+         MPI_SUM, &
+         mpi_layer % mpi_communicator, &
+         iError )
+#endif
          if (iMileVerbose > 1) &
               write(*,*) " --> MILE: Hemispheric power on IPE grid (N/S) : ", &
               plasma % HPn, plasma % HPs
